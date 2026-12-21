@@ -6,12 +6,13 @@ Tracks every phase of **Air Guitar**, kept in sync between GitHub (`AbhishekSilo
 - **GitHub** (`Source/`): code source of truth, release branches, version tags, automated tests (`npm test`), `docs/`, and live **GitHub Pages** deploy (free public HTTPS).
 - **Google Drive** (`Air Guitar/` parent folder): mirrored `README.md`, `ROADMAP.md`, `LEARNINGS.md`, `INPUTS.md`, release notes, and versioned ZIP snapshots.
 
+- **Live HTTPS URL:** [https://abhisheksiloiya.github.io/air-guitar/](https://abhisheksiloiya.github.io/air-guitar/)
+- **Latest release report:** [RELEASE_v1.0.0.md](./RELEASE_v1.0.0.md)
+
 ## Phases
 
 | Phase | Status | Scope & Deliverables |
 | --- | --- | --- |
-| **v1.0.0 · 1-String Lab** | **Done** | Full-screen dark acoustic stage, 1 adjustable Karplus-Strong string, drag bridge to tune with semitone snap, crossing-speed velocity, single-pluck hysteresis & wobble safety, Touch/Camera/Tablet-TV modes, MediaPipe `0.10.21` + hand calibration + `2s` dwell ring (`350ms` grace). |
-| **v1.1.0 · Multi-String Rack & 5 Voices** | **Done** | Add/remove **1 to 6 strings** (`+ String` / `−`), choose per-string **string type** (**`Acoustic`**, **`Nylon`**, **`Electric`**, **`Bass`**, **`Harp`**) with distinct Web Audio synthesis & visuals, left-badge string selector, swipe strumming, **`Strum ♪`** staggered rake, live chord detection. |
-| **v1.2.0 · 9 Strings, Alternating Frets & Dual-Hand Play** | **Built & verified locally** | Expand to **9 strings** (`G2`–`A4`), slimmer lane heights & handles, **alternating warm/cool vertical fret columns & string lanes**, **move frets up/down** (`↕ Move frets` drag handle + `▲/▼` buttons + `Shift+↑/↓`), color-coded **dual-hand & independent spread middle-finger plucking** with same-spot pair guard, **`22 / 22` tests**. |
-| **v1.3.0 · Play-Along & Tablet/TV Polish** | Planned | Guided mini-songs / chord progressions, multi-user saved hand profiles, and family TV latency tuning. |
+| **v1.0.0 · Multi-String Air Guitar** | **Released (`v1.0.0`)** | **1 to 9 strings** (`G2`–`A4`), **5 synthesized voices** (`Acoustic`, `Nylon`, `Electric`, `Bass`, `Harp`), alternating fret colors, prominent **6-dot left grip icons** with free individual drag/pinch-hold positioning, locked fret thickness, **dual-hand & spread middle-finger plucking**, live chord detection, cached low-latency Karplus-Strong audio, hang-proof monotonic MediaPipe loop (`640×480`), `2s` dwell ring (`350ms` grace), **`23 / 23` tests**, public GitHub Pages HTTPS. |
+| **v1.1.0 · Chord Presets & Play-Along** | Planned | One-tap/dwell chord shape presets (`C`, `G`, `D`, `Am`, `Em`, `F`), guided mini-songs, and multi-user saved hand profiles. |
 | **v2.0.0 · Hum & Suggest (Opt-In Mic)** | Later | Local microphone pitch tracking for short hummed phrases → suggest 2–3 next notes or chords to audition and keep (zero audio stored or uploaded). |

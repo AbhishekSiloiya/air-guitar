@@ -2,8 +2,9 @@
 
 An interactive **1-to-9-string Air Guitar** built with zero dependencies for laptops, tablets, phones, and TVs — applying every gesture, calibration, performance, and UX learning from [Gesture-Controlled Globe](https://github.com/AbhishekSiloiya/gesture-controlled-globe).
 
-- **Phase:** `v1.0.0` (1–9 strings, alternating frets, movable fretboard, dual-hand multi-finger plucking, 5 string types, live chord detection — ready for local test & GitHub publish)
-- **Planned repo (public, GitHub Pages HTTPS):** `https://github.com/AbhishekSiloiya/air-guitar`
+- **Live app (HTTPS, works on laptops, tablets & phones):** [https://abhisheksiloiya.github.io/air-guitar/](https://abhisheksiloiya.github.io/air-guitar/)
+- **GitHub repo:** [AbhishekSiloiya/air-guitar](https://github.com/AbhishekSiloiya/air-guitar)
+- **Release notes (`v1.0.0`):** [RELEASE_v1.0.0.md](./docs/RELEASE_v1.0.0.md)
 - **Roadmap & phases:** [ROADMAP.md](./docs/ROADMAP.md)
 - **Learnings & bugs caught:** [LEARNINGS.md](./docs/LEARNINGS.md)
 - **Input register:** [INPUTS.md](./INPUTS.md)
@@ -24,7 +25,7 @@ Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) in Chrome, Edge, or Safari
    - Pick a **string type** (**`Acoustic`**, **`Nylon`**, **`Electric`**, **`Bass`**, or **`Harp`**) — each string keeps its own distinct synthesized voice and visual palette (`AC`, `NY`, `EL`, `BA`, `HA`).
    - Tap **`+ String`** to add up to **9 strings** (harmonious progression: `C3 → E3 → G3 → B3 → C4 → D4 → E4 → G4 → A4`, or `G2` first for Bass!) and **`−`** to remove the selected string.
    - Alternating vertical fret color columns and alternating horizontal string lanes keep up to 9 slimmer frets crisp and scannable.
-   - **Move the frets up and down** via the top-center **`↕ Move frets`** drag pill (mouse/touch or pinch-drag in Camera mode), the **`▲` / `▼`** buttons, or **`Shift + ↑ / ↓`**.
+   - **Move any string up and down freely** by dragging (Touch/Mouse) or pinching & holding (Camera) its **prominent 6-dot grip icon** on the left (or its `C3·AC` pill). Move the whole fretboard together with the top-center **`↕ Move frets`** pill, dock **`▲ / ▼`** buttons, or **`Shift + ↑ / ↓`**. Fret lane thickness and row pill widths stay strictly locked when dragging.
    - Click any string's **left badge** (e.g. `E3·EL`) to select it and change its **open pitch** (`G2`–`A4`) or **string type** independently.
 3. **Touch / Mouse mode (default):**
    - **Drag any movable bridge knob** left to shorten that string (higher pitch) or right to lengthen it (lower pitch). Releasing snaps cleanly to the nearest semitone.
@@ -44,7 +45,7 @@ Zero dependencies — requires Node.js 20+:
 npm test
 ```
 
-Runs **22 automated unit & synthetic replay tests** covering pitch/length math, chord detection (`C major`, `A minor`, `C maj7`), single-crossing pluck hysteresis, speed-to-velocity, bridge drag lock, teleport jump guard, 9-string `MultiStringRack`, vertical fretboard bounds clamping, simultaneous dual-hand/multi-finger plucking, same-spot pair guard, independent spread middle-finger detection, camera mirroring, calibration, and the **6-second synthetic hand replay**.
+Runs **23 automated unit & synthetic replay tests** covering pitch/length math, chord detection (`C major`, `A minor`, `C maj7`), single-crossing pluck hysteresis, speed-to-velocity, bridge drag lock, teleport jump guard, 9-string `MultiStringRack`, vertical bounds & free individual positioning, locked lane spacing during vertical drags, left-handle pinch hit detection, simultaneous dual-hand/multi-finger plucking, same-spot pair guard, independent spread middle-finger detection, camera mirroring, calibration, and the **6-second synthetic hand replay**.
 
 ## Project structure
 

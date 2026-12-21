@@ -196,32 +196,38 @@ test('MultiStringRack lets users change string type independently without mutati
   assert.equal(rack.defaultType, 'electric');
 });
 
-test('MultiStringRack supports free individual string vertical positioning and left handle pinch hit', async () => {
+test('MultiStringRack smoothly swaps string slots on drag and snaps evenly with zero overlap', async () => {
   const { MultiStringRack } = await import('../src/strings.mjs');
   const rack = new MultiStringRack();
   const s1 = rack.strings[0];
   const s2 = rack.addString({ stringType: 'electric' });
+  const s3 = rack.addString({ stringType: 'harp' });
 
   // Pinch hit anywhere on left side of String 2 grabs String 2
   const hit = rack.findLeftHandleHit({ x: 0.14, y: s2.getGeometry().y + 0.01 });
   assert.equal(hit?.id, s2.id);
   assert.equal(rack.findLeftHandleHit({ x: 0.50, y: s2.getGeometry().y }), null);
 
-  // Move String 2 freely above String 1 and verify it persists when adding String 3
-  const placedY = rack.setStringY(s2.id, 0.27);
-  assert.ok(placedY < s1.getGeometry().y);
-  assert.equal(rack.strings.find((s) => s.id === s2.id).getGeometry().y, placedY);
+  // Drag String 3 up past String 1 — should swap cleanly into slot 0!
+  const swapRes = rack.dragStringToY(s3.id, rack.getSlotY(0) - 0.01);
+  assert.equal(swapRes.swapped, true);
+  assert.equal(rack.strings[0].id, s3.id);
+  assert.equal(rack.strings[1].id, s1.id);
+  assert.equal(rack.strings[2].id, s2.id);
 
-  rack.addString({ stringType: 'harp' });
-  assert.equal(rack.strings.find((s) => s.id === s2.id).getGeometry().y, placedY);
+  // Release and step animation — all 3 strings settle cleanly onto exact evenly spaced slots (zero overlap!)
+  rack.releaseStringDrag(s3.id);
+  for (let i = 0; i < 40; i += 1) rack.stepAnimation(0.03);
 
-  // Clamps cleanly within safe screen bounds
-  assert.equal(rack.setStringY(s2.id, 0.01), rack.getStringYBounds().min);
-  assert.equal(rack.setStringY(s2.id, 0.99), rack.getStringYBounds().max);
+  for (let i = 0; i < rack.strings.length; i += 1) {
+    assert.ok(Math.abs(rack.strings[i].getGeometry().y - rack.getSlotY(i)) < 0.001, `Slot ${i} did not settle`);
+  }
+  assert.ok(rack.strings[0].getGeometry().y < rack.strings[1].getGeometry().y);
+  assert.ok(rack.strings[1].getGeometry().y < rack.strings[2].getGeometry().y);
 
-  // Lane spacing stays strictly fixed from string count regardless of custom vertical drag
+  // Lane spacing stays strictly fixed from string count regardless of drag
   const spacingBefore = rack.getLaneSpacing();
-  rack.setStringY(s2.id, 0.25);
-  rack.setStringY(s1.id, 0.78);
+  rack.dragStringToY(s2.id, 0.25);
   assert.equal(rack.getLaneSpacing(), spacingBefore);
+  rack.releaseStringDrag(s2.id, { immediate: true });
 });

@@ -103,16 +103,11 @@ export class StringStageRenderer {
 
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Fretboard geometry: lane thickness, padding, saddles & handles stay strictly fixed
-    // from nominal string count so dragging a string up/down NEVER changes fret width or thickness.
+    // 1. Fretboard geometry: strictly locked to nominal slot bounds & string count
+    // so dragging/swapping strings NEVER changes fretboard width, height, or thickness.
     const firstGeo = strings[0].getGeometry();
-    let minYNorm = firstGeo.y;
-    let maxYNorm = firstGeo.y;
-    for (let i = 1; i < count; i += 1) {
-      const sy = strings[i].getGeometry().y;
-      if (sy < minYNorm) minYNorm = sy;
-      if (sy > maxYNorm) maxYNorm = sy;
-    }
+    const minYNorm = rack.getSlotY(0);
+    const maxYNorm = rack.getSlotY(count - 1);
     const nutPx = firstGeo.nutX * w;
     const maxPx = firstGeo.maxX * w;
     const fullPx = maxPx - nutPx;
@@ -257,7 +252,9 @@ export class StringStageRenderer {
 
     // Subtle vertical glide guide when holding/dragging an individual string
     if (draggingStringId) {
-      const yBounds = rack.getStringYBounds();
+      const yBounds = count === 1
+        ? rack.getStringYBounds()
+        : { min: minYNorm, max: maxYNorm };
       ctx.save();
       ctx.setLineDash([5, 6]);
       ctx.strokeStyle = 'rgba(159, 242, 203, 0.55)';
@@ -275,8 +272,16 @@ export class StringStageRenderer {
     const badgeW = count >= 7 ? 56 : count >= 5 ? 60 : 68;
     const badgeH = count === 1 ? 26 : Math.min(24, Math.max(18, lanePx * 0.68));
 
-    for (let idx = 0; idx < count; idx += 1) {
-      const inst = strings[idx];
+    // Render non-dragged strings first, then the held string on top so swaps glide cleanly.
+    const drawOrder = draggingStringId
+      ? [
+          ...strings.filter((s) => s.id !== draggingStringId),
+          ...strings.filter((s) => s.id === draggingStringId),
+        ]
+      : strings;
+
+    for (let idx = 0; idx < drawOrder.length; idx += 1) {
+      const inst = drawOrder[idx];
       const isSelected = inst.id === selected.id;
       const isHoverBridge = inst.id === hoverBridgeId;
       const isHoverString = inst.id === hoverStringId;

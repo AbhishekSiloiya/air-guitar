@@ -20,21 +20,21 @@ export class StringInstrument {
   reset() {
     this.base = getBaseString(this.initialBaseId);
     this.lengthRatio = this.config.defaultLengthRatio ?? 1.0;
-    this.pointers = new Map(); // id -> { x, y, timestampMs, armed, lastPluckAt }
+    this.pointers = new Map();
     this.dragOwner = null;
     this.draggingBridge = false;
     this.vibration = {
-      energy: 0,       // 0..1 visual amplitude scale
-      phase: 0,        // oscillating phase
-      pickPos: 0.5,    // normalized 0..1 position along active string
-      direction: 1,    // +1 downward, -1 upward
+      energy: 0,
+      phase: 0,
+      pickPos: 0.5,
+      direction: 1,
       freq: this.getPitch().freq,
       hue: this.getPitch().hue,
       velocity: 0,
       lastPluckAt: -Infinity,
       pluckedLabel: this.getPitch().label,
     };
-    this.ripples = []; // visual pulse rings at crossing coordinates
+    this.ripples = [];
     this.pluckCount = 0;
   }
 
@@ -311,7 +311,7 @@ export class StringInstrument {
 /**
  * Multi-string instrument rack (1 to 9 independently tunable strings, each
  * with its own chosen string type: acoustic, nylon, electric, bass, harp),
- * movable fretboard vertical offset, and multi-finger guard.
+ * smooth slot-swap reordering (zero overlap!), and multi-finger guard.
  */
 export class MultiStringRack {
   constructor(config = defaultSettings, { maxStrings = config.maxStrings ?? 9 } = {}) {
@@ -323,9 +323,9 @@ export class MultiStringRack {
     this.defaultType = 'acoustic';
     this.verticalOffset = 0;
     this.compactHeight = false;
-    this.customPositions = new Map(); // stringId -> normalized Y (for free individual vertical drag)
-    this.recentPlucks = []; // [{ midi, timestampMs }] for live chord detection
-    this.lastStringPluckMeta = new Map(); // stringId -> { timestampMs, x, handKey }
+    this.draggedId = null;
+    this.recentPlucks = [];
+    this.lastStringPluckMeta = new Map();
     this.reset();
   }
 
@@ -339,9 +339,9 @@ export class MultiStringRack {
     this.strings = [];
     this.recentPlucks = [];
     this.lastStringPluckMeta.clear();
-    this.customPositions.clear();
     this.defaultType = 'acoustic';
     this.verticalOffset = 0;
+    this.draggedId = null;
     const first = new StringInstrument(this.config, {
       id: `s${this.nextSeq++}`,
       baseId: this.config.defaultBaseId ?? 'C3',
@@ -349,7 +349,7 @@ export class MultiStringRack {
     });
     this.strings.push(first);
     this.selectedId = first.id;
-    this.layoutStrings({ compactHeight: this.compactHeight });
+    this.layoutStrings({ compactHeight: this.compactHeight, immediate: true });
   }
 
   getStringYBounds() {
@@ -357,18 +357,6 @@ export class MultiStringRack {
       return { min: 0.25, max: 0.70 };
     }
     return { min: 0.23, max: 0.79 };
-  }
-
-  /** Directly position an individual string anywhere vertically (pinch-hold or drag). */
-  setStringY(id, nextY) {
-    const inst = this.strings.find((s) => s.id === id);
-    if (!inst) return null;
-    const { min, max } = this.getStringYBounds();
-    const clamped = clamp(nextY, min, max);
-    this.customPositions.set(id, clamped);
-    inst.setY(clamped);
-    this.selectedId = id;
-    return clamped;
   }
 
   getVerticalBounds() {
@@ -384,7 +372,7 @@ export class MultiStringRack {
   setVerticalOffset(nextOffset) {
     const { min, max } = this.getVerticalBounds();
     this.verticalOffset = clamp(nextOffset, min, max);
-    this.layoutStrings({ compactHeight: this.compactHeight });
+    this.layoutStrings({ compactHeight: this.compactHeight, immediate: true });
     return this.verticalOffset;
   }
 
@@ -394,7 +382,10 @@ export class MultiStringRack {
 
   getNominalSpan() {
     const n = this.strings.length;
-    if (n <= 1) return { topY: this.compactHeight ? 0.49 : this.config.stringY, bottomY: this.compactHeight ? 0.49 : this.config.stringY };
+    if (n <= 1) {
+      const base = this.compactHeight ? 0.49 : this.config.stringY;
+      return { topY: base, bottomY: base };
+    }
     if (this.compactHeight) {
       return {
         topY: n <= 3 ? 0.35 : n <= 6 ? 0.31 : 0.29,
@@ -407,28 +398,27 @@ export class MultiStringRack {
     };
   }
 
-  /** Evenly distribute 1..9 strings inside the comfortable TV/camera reach band, preserving custom-dragged Y positions. */
-  layoutStrings({ compactHeight = false, clearCustom = false } = {}) {
-    this.compactHeight = Boolean(compactHeight);
-    if (clearCustom) this.customPositions.clear();
+  /** Exact evenly spaced Y coordinate for slot `index` (0 .. n-1). */
+  getSlotY(index) {
     const n = this.strings.length;
     const bounds = this.getVerticalBounds();
-    this.verticalOffset = clamp(this.verticalOffset, bounds.min, bounds.max);
-    const offset = this.verticalOffset;
+    const offset = clamp(this.verticalOffset, bounds.min, bounds.max);
     const yBounds = this.getStringYBounds();
     const { topY, bottomY } = this.getNominalSpan();
-
-    if (n === 1) {
-      const custom = this.customPositions.get(this.strings[0].id);
-      this.strings[0].setY(clamp(custom ?? (topY + offset), yBounds.min, yBounds.max));
-      return;
-    }
-
+    if (n <= 1) return clamp(topY + offset, yBounds.min, yBounds.max);
     const step = (bottomY - topY) / (n - 1);
-    for (let i = 0; i < n; i += 1) {
-      const s = this.strings[i];
-      const custom = this.customPositions.get(s.id);
-      s.setY(clamp(custom ?? (topY + i * step + offset), yBounds.min, yBounds.max));
+    return clamp(topY + index * step + offset, yBounds.min, yBounds.max);
+  }
+
+  /** Snap all strings to their evenly spaced slots (or let stepAnimation glide them when immediate=false). */
+  layoutStrings({ compactHeight = false, immediate = true } = {}) {
+    this.compactHeight = Boolean(compactHeight);
+    const bounds = this.getVerticalBounds();
+    this.verticalOffset = clamp(this.verticalOffset, bounds.min, bounds.max);
+    if (!immediate) return;
+    for (let i = 0; i < this.strings.length; i += 1) {
+      if (this.strings[i].id === this.draggedId) continue;
+      this.strings[i].setY(this.getSlotY(i));
     }
   }
 
@@ -438,6 +428,74 @@ export class MultiStringRack {
     if (n <= 1) return 0.25;
     const { topY, bottomY } = this.getNominalSpan();
     return (bottomY - topY) / (n - 1);
+  }
+
+  /**
+   * Smoothly drag an individual string vertically and automatically swap slots
+   * with neighbors whenever dragged past a slot midpoint — zero overlap ever!
+   */
+  dragStringToY(id, rawY) {
+    const idx = this.strings.findIndex((s) => s.id === id);
+    if (idx === -1) return { swapped: false, index: -1 };
+    const inst = this.strings[idx];
+    this.selectedId = id;
+
+    // With only 1 string, dragging moves the string freely up/down via verticalOffset.
+    if (this.strings.length === 1) {
+      this.draggedId = id;
+      const base = this.compactHeight ? 0.49 : this.config.stringY;
+      const bounds = this.getVerticalBounds();
+      this.verticalOffset = clamp(rawY - base, bounds.min, bounds.max);
+      const y = this.getSlotY(0);
+      inst.setY(y);
+      return { swapped: false, index: 0, y };
+    }
+
+    const minSlotY = this.getSlotY(0);
+    const maxSlotY = this.getSlotY(this.strings.length - 1);
+    const clampedY = clamp(rawY, Math.max(this.getStringYBounds().min, minSlotY - 0.015), Math.min(this.getStringYBounds().max, maxSlotY + 0.015));
+
+    this.draggedId = id;
+    inst.setY(clampedY);
+
+    // Find target slot by nearest evenly-spaced slot center and swap cleanly.
+    let targetIdx = idx;
+    let bestDist = Math.abs(clampedY - this.getSlotY(idx));
+    for (let i = 0; i < this.strings.length; i += 1) {
+      const d = Math.abs(clampedY - this.getSlotY(i));
+      if (d < bestDist) {
+        bestDist = d;
+        targetIdx = i;
+      }
+    }
+
+    let swapped = false;
+    if (targetIdx !== idx) {
+      const [moved] = this.strings.splice(idx, 1);
+      this.strings.splice(targetIdx, 0, moved);
+      swapped = true;
+    }
+
+    return { swapped, index: targetIdx, y: clampedY };
+  }
+
+  /** Alias kept simple for direct placement calls — maps cleanly into slot swapping. */
+  setStringY(id, nextY) {
+    const res = this.dragStringToY(id, nextY);
+    this.releaseStringDrag(id, { immediate: true });
+    return this.strings[res.index]?.getGeometry().y ?? null;
+  }
+
+  /** Release a held string so it smoothly slides into its exact evenly spaced slot. */
+  releaseStringDrag(id = null, { immediate = false } = {}) {
+    if (id === null || this.draggedId === id) {
+      this.draggedId = null;
+    }
+    if (immediate) {
+      for (let i = 0; i < this.strings.length; i += 1) {
+        this.strings[i].setY(this.getSlotY(i));
+      }
+    }
   }
 
   getSelected() {
@@ -451,15 +509,11 @@ export class MultiStringRack {
     return this.getSelected();
   }
 
-  /**
-   * Move a specific string row up (-1) or down (+1).
-   * With 1 string, shifts it vertically on screen; with 2+ strings, swaps row order cleanly.
-   */
+  /** Move a specific string row up (-1) or down (+1). */
   moveString(id, direction) {
     const idx = this.strings.findIndex((s) => s.id === id);
     if (idx === -1) return false;
     if (this.strings.length === 1) {
-      this.customPositions.delete(id);
       const prev = this.verticalOffset;
       this.nudgeVerticalOffset(direction < 0 ? -0.04 : 0.04);
       return this.verticalOffset !== prev;
@@ -469,16 +523,13 @@ export class MultiStringRack {
     const temp = this.strings[idx];
     this.strings[idx] = this.strings[targetIdx];
     this.strings[targetIdx] = temp;
-    this.customPositions.delete(id);
-    this.customPositions.delete(temp.id);
     this.selectedId = id;
-    this.layoutStrings({ compactHeight: this.compactHeight });
+    this.layoutStrings({ compactHeight: this.compactHeight, immediate: false });
     return true;
   }
 
   /**
    * Generous left-side pinch/drag target for moving an individual string up or down.
-   * Covers from the left screen edge through the left nut anchor so mid-air pinches grab easily.
    */
   findLeftHandleHit(point) {
     const nutX = this.config.stringLeftX;
@@ -499,7 +550,6 @@ export class MultiStringRack {
   addString({ stringType = this.defaultType, baseId = null } = {}) {
     if (this.strings.length >= this.maxStrings) return null;
     const typeObj = getStringType(stringType);
-    // Pick a harmonious next pitch automatically if caller didn't force one.
     const usedBases = new Set(this.strings.map((s) => s.base.id));
     let chosenBase = baseId;
     if (!chosenBase) {
@@ -517,7 +567,7 @@ export class MultiStringRack {
     });
     this.strings.push(inst);
     this.selectedId = inst.id;
-    this.layoutStrings({ compactHeight: this.compactHeight });
+    this.layoutStrings({ compactHeight: this.compactHeight, immediate: true });
     return inst;
   }
 
@@ -527,11 +577,11 @@ export class MultiStringRack {
     const idx = this.strings.findIndex((s) => s.id === targetId);
     if (idx === -1) return false;
     this.strings.splice(idx, 1);
-    this.customPositions.delete(targetId);
+    if (this.draggedId === targetId) this.draggedId = null;
     if (this.selectedId === targetId) {
       this.selectedId = this.strings[Math.max(0, idx - 1)].id;
     }
-    this.layoutStrings({ compactHeight: this.compactHeight });
+    this.layoutStrings({ compactHeight: this.compactHeight, immediate: true });
     return true;
   }
 
@@ -579,7 +629,6 @@ export class MultiStringRack {
     for (const s of this.strings) {
       const ev = s.updatePointer(pointerId, point, timestampMs, { locked, rearmDistance: rearm });
       if (ev) {
-        // Prevent two close fingers on the SAME hand from double-firing the exact same spot.
         const prevMeta = this.lastStringPluckMeta.get(s.id);
         const isSameSpotPair = Boolean(
           handKey &&
@@ -589,9 +638,7 @@ export class MultiStringRack {
           timestampMs - prevMeta.timestampMs < pairMs &&
           Math.abs(ev.x - prevMeta.x) < pairX,
         );
-        if (isSameSpotPair) {
-          continue;
-        }
+        if (isSameSpotPair) continue;
         this.lastStringPluckMeta.set(s.id, { timestampMs, x: ev.x, handKey, pointerId });
         this.recordPluckForChord(ev);
         events.push(ev);
@@ -619,15 +666,37 @@ export class MultiStringRack {
     for (const s of this.strings) s.prunePointers(activeIds);
   }
 
+  /** Smoothly glide non-dragged strings into their evenly spaced slots + decay string waves. */
   stepAnimation(dt) {
+    const safeDt = clamp(dt, 0, 0.05);
+    const blend = 1 - Math.exp(-18 * safeDt);
     let active = false;
-    for (const s of this.strings) {
+
+    for (let i = 0; i < this.strings.length; i += 1) {
+      const s = this.strings[i];
+      if (s.id !== this.draggedId) {
+        const targetY = this.getSlotY(i);
+        const currY = s.getGeometry().y;
+        const diff = targetY - currY;
+        if (Math.abs(diff) > 0.0005) {
+          s.setY(currY + diff * blend);
+          active = true;
+        } else if (currY !== targetY) {
+          s.setY(targetY);
+        }
+      } else {
+        active = true;
+      }
       if (s.stepAnimation(dt)) active = true;
     }
     return active;
   }
 
   isAnimating() {
+    if (this.draggedId) return true;
+    for (let i = 0; i < this.strings.length; i += 1) {
+      if (Math.abs(this.strings[i].getGeometry().y - this.getSlotY(i)) > 0.0005) return true;
+    }
     return this.strings.some((s) => s.isAnimating());
   }
 

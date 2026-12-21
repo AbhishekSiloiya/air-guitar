@@ -116,14 +116,28 @@ let hoveredUiBtn = null;
 let cachedBtnRects = [];
 let cachedBtnRectsAt = 0;
 let btnRectsDirty = true;
+const rowByStringId = new Map(); // Keeps DOM element identity stable across slot swaps & pointer capture
 
 function invalidateDwellRects() {
   btnRectsDirty = true;
 }
 
+/** Fast position-only sync used during 60fps swap animations (no DOM rebuild or layout reads). */
+function syncRailPositionsOnly() {
+  const h = renderer.height;
+  for (let i = 0; i < rack.strings.length; i += 1) {
+    const s = rack.strings[i];
+    const row = rowByStringId.get(s.id);
+    if (!row) continue;
+    const isDragging = stringDragState?.stringId === s.id;
+    row.style.top = `${(s.getGeometry().y * h).toFixed(1)}px`;
+    row.style.zIndex = isDragging ? '18' : '12';
+  }
+}
+
 /**
  * Sync the real HTML per-string left control clusters (prominent holding grip icon + select badge).
- * Both the grip icon and the badge support drag (Touch/Mouse) and pinch-hold (Camera) vertical movement.
+ * Uses a stable stringId -> row DOM Map so pointer capture never breaks when strings swap slots.
  */
 function syncStringRailControls() {
   const strings = rack.strings;
@@ -131,10 +145,14 @@ function syncStringRailControls() {
   const sel = rack.getSelected();
   const w = renderer.width;
   const h = renderer.height;
+  const activeIds = new Set(strings.map((s) => s.id));
   railControlsEl.classList.toggle('dense', count >= 7 || h < 460);
 
-  while (railControlsEl.children.length > count) {
-    railControlsEl.lastElementChild.remove();
+  for (const [id, el] of [...rowByStringId.entries()]) {
+    if (!activeIds.has(id)) {
+      el.remove();
+      rowByStringId.delete(id);
+    }
   }
 
   for (let i = 0; i < count; i += 1) {
@@ -146,12 +164,13 @@ function syncStringRailControls() {
     const isDragging = stringDragState?.stringId === inst.id;
     const rowColor = type.id === 'acoustic' ? `hsl(${pitch.hue}, 88%, 68%)` : type.tintHex;
 
-    let row = railControlsEl.children[i];
+    let row = rowByStringId.get(inst.id);
     if (!row) {
       row = document.createElement('div');
       row.className = 'string-row-ctrl';
+      row.dataset.stringId = inst.id;
       row.innerHTML =
-        '<button type="button" class="row-grip-btn" title="Hold & drag (or pinch in Camera mode) to move this string up or down">' +
+        '<button type="button" class="row-grip-btn" title="Hold & drag (or pinch in Camera mode) to swap string position">' +
           '<svg viewBox="0 0 18 24" width="16" height="20" aria-hidden="true">' +
             '<circle cx="5.5" cy="5" r="2"/><circle cx="12.5" cy="5" r="2"/>' +
             '<circle cx="5.5" cy="12" r="2"/><circle cx="12.5" cy="12" r="2"/>' +
@@ -174,7 +193,8 @@ function syncStringRailControls() {
         };
         row.classList.add('dragging-row');
         if (stringDragState.moved) {
-          setStatus(`Holding ${target.getPitch().label} — drag up or down and release.`);
+          rack.dragStringToY(id, target.getGeometry().y);
+          setStatus(`Holding ${target.getPitch().label} — slide past another string to swap!`);
           requestRender();
         }
         event.stopPropagation();
@@ -185,9 +205,11 @@ function syncStringRailControls() {
         const deltaY = currY - stringDragState.startY;
         if (Math.abs(deltaY) > 0.005) stringDragState.moved = true;
         if (stringDragState.moved) {
-          rack.setStringY(stringDragState.stringId, stringDragState.startStringY + deltaY);
-          syncStringRailControls();
-          setStatus(`Moving ${rack.getSelected().getPitch().label} — release to drop.`);
+          const res = rack.dragStringToY(stringDragState.stringId, stringDragState.startStringY + deltaY);
+          syncRailPositionsOnly();
+          setStatus(res.swapped
+            ? `Swapped ${rack.getSelected().getPitch().label} into slot ${res.index + 1}`
+            : `Moving ${rack.getSelected().getPitch().label} — release to snap.`);
           requestRender();
         }
         event.stopPropagation();
@@ -196,11 +218,12 @@ function syncStringRailControls() {
         if (!stringDragState || stringDragState.pointerId !== `dom-${event.pointerId}`) return;
         const wasMoved = stringDragState.moved;
         const target = rack.getSelected();
+        rack.releaseStringDrag(stringDragState.stringId);
         stringDragState = null;
         row.classList.remove('dragging-row');
         updatePitchUi(target);
         setStatus(wasMoved
-          ? `Placed ${target.getPitch().label} string.`
+          ? `Placed ${target.getPitch().label} in slot ${rack.strings.indexOf(target) + 1}.`
           : `Selected String ${rack.strings.indexOf(target) + 1} (${target.getPitch().label} · ${target.stringType.label}).`);
         requestRender();
         event.stopPropagation();
@@ -214,37 +237,37 @@ function syncStringRailControls() {
         btn.addEventListener('pointerup', finishDomDrag);
         btn.addEventListener('pointercancel', finishDomDrag);
       }
-      // Keyboard accessibility: ArrowUp/ArrowDown on focused grip icon nudges that string up/down.
       gripBtn.addEventListener('keydown', (event) => {
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
         event.preventDefault();
         event.stopPropagation();
         const id = row.dataset.stringId;
-        const instTarget = rack.strings.find((s) => s.id === id);
-        if (!instTarget) return;
-        rack.setStringY(id, instTarget.getGeometry().y + (event.key === 'ArrowUp' ? -0.035 : 0.035));
-        syncStringRailControls();
-        setStatus(`Moved ${instTarget.getPitch().label} string ${event.key === 'ArrowUp' ? 'up' : 'down'}.`);
-        requestRender();
+        if (rack.moveString(id, event.key === 'ArrowUp' ? -1 : 1)) {
+          const target = rack.getSelected();
+          updatePitchUi(target);
+          setStatus(`Moved ${target.getPitch().label} to slot ${rack.strings.indexOf(target) + 1}.`);
+          requestRender();
+        }
       });
 
+      rowByStringId.set(inst.id, row);
       railControlsEl.appendChild(row);
     }
 
-    row.dataset.stringId = inst.id;
     row.style.left = `${Math.round(geo.nutX * w - 4)}px`;
-    row.style.top = `${Math.round(geo.y * h)}px`;
+    row.style.top = `${(geo.y * h).toFixed(1)}px`;
+    row.style.zIndex = isDragging ? '18' : '12';
     row.style.setProperty('--row-color', rowColor);
     row.classList.toggle('dragging-row', isDragging);
 
     const gripBtn = row.querySelector('.row-grip-btn');
     const selBtn = row.querySelector('.row-select-btn');
-    gripBtn.setAttribute('aria-label', `Hold and drag string ${i + 1} (${pitch.label}) up or down`);
+    gripBtn.setAttribute('aria-label', `Hold and drag string ${i + 1} (${pitch.label}) to swap position`);
 
     selBtn.textContent = `${pitch.label}·${type.shortLabel}`;
     selBtn.classList.toggle('selected', isSel);
     selBtn.setAttribute('aria-pressed', String(isSel));
-    selBtn.setAttribute('title', 'Tap to select, or drag up/down to move');
+    selBtn.setAttribute('title', 'Tap to select, or drag up/down to swap position');
     selBtn.setAttribute('aria-label', `Select string ${i + 1}: ${pitch.label} ${type.label}`);
   }
   invalidateDwellRects();
@@ -1021,11 +1044,14 @@ function tick(nowMs) {
               const handColor = tip.handId === 'left' ? '#7ef7d4' : '#ffbd73';
               renderer.addTrailPoint(tip.id, tip.x, tip.y, nowMs, handColor);
 
-              // Priority 1: Pinch & hold ANY individual string's left handle to glide that string up/down!
+              // Priority 1: Pinch & hold ANY individual string's left handle to slide & swap slots smoothly!
               if (tip.pinching && tip.pinchPoint && tip.finger === 'index') {
                 if (stringDragState?.pointerId === tip.id) {
-                  rack.setStringY(stringDragState.stringId, stringDragState.startStringY + (tip.pinchPoint.y - stringDragState.startY));
-                  syncStringRailControls();
+                  const res = rack.dragStringToY(stringDragState.stringId, stringDragState.startStringY + (tip.pinchPoint.y - stringDragState.startY));
+                  if (res.swapped) {
+                    setStatus(`Swapped ${rack.getSelected().getPitch().label} into slot ${res.index + 1}`);
+                  }
+                  syncRailPositionsOnly();
                   dwellState = { progress: 0, paused: false, overUi: true };
                   continue;
                 }
@@ -1040,18 +1066,20 @@ function tick(nowMs) {
                       startStringY: leftHit.getGeometry().y,
                       moved: true,
                     };
+                    rack.dragStringToY(leftHit.id, leftHit.getGeometry().y);
                     clearDwell();
                     syncStringRailControls();
-                    setStatus(`Holding ${leftHit.getPitch().label} — move up/down and release!`);
+                    setStatus(`Holding ${leftHit.getPitch().label} — slide up/down to swap!`);
                     dwellState = { progress: 0, paused: false, overUi: true };
                     continue;
                   }
                 }
               } else if (stringDragState?.pointerId === tip.id) {
                 const dropped = rack.strings.find((s) => s.id === stringDragState.stringId);
+                rack.releaseStringDrag(stringDragState.stringId);
                 stringDragState = null;
                 syncStringRailControls();
-                if (dropped) setStatus(`Placed ${dropped.getPitch().label} string.`);
+                if (dropped) setStatus(`Placed ${dropped.getPitch().label} in slot ${rack.strings.indexOf(dropped) + 1}.`);
               }
 
               // Priority 2: Pinch the top-center handle pill to move the entire fretboard vertically
@@ -1100,6 +1128,7 @@ function tick(nowMs) {
             }
 
             if (stringDragState && stringDragState.pointerId.startsWith('hand-') && !activeTipIds.has(stringDragState.pointerId)) {
+              rack.releaseStringDrag(stringDragState.stringId);
               stringDragState = null;
               syncStringRailControls();
             }
@@ -1121,6 +1150,8 @@ function tick(nowMs) {
     }
 
     stillAnimating = rack.stepAnimation(dt);
+    // Keep DOM grip pills gliding at 60fps with swapped/released strings (zero layout thrash!).
+    syncRailPositionsOnly();
     renderer.render({
       rack,
       cameraActive: mode === 'camera',

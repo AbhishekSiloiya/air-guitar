@@ -105,7 +105,7 @@ export class AirStringController {
       if (!presentIds.has(id)) this.smoothedTips.delete(id);
     }
 
-    const deadzone = this.tabletMode ? 0.008 : 0.003;
+    const deadzone = this.tabletMode ? 0.006 : 0.002;
     const mappedHands = hands.map((hand) => {
       const target = this.mapPoint(hand.landmarks[8]);
       const prev = this.smoothedTips.get(hand.id);
@@ -117,8 +117,8 @@ export class AirStringController {
         if (move < deadzone) {
           tip = { x: prev.x, y: prev.y };
         } else {
-          // Adaptive tau: steady hover feels rock-solid, fast plucks stay snappy & low-latency!
-          const tau = this.tabletMode ? (move < 0.06 ? 78 : 28) : (move < 0.05 ? 42 : 18);
+          // Snappy low-lag tracking: calm only for tiny hover tremor, instant for deliberate sweeps.
+          const tau = this.tabletMode ? (move < 0.04 ? 48 : 12) : (move < 0.03 ? 28 : 8);
           const blend = 1 - Math.exp(-elapsed / tau);
           tip = {
             x: prev.x + blend * (target.x - prev.x),

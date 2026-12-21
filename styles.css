@@ -60,6 +60,111 @@ html, body {
 .stage canvas.dragging-bridge { cursor: grabbing; }
 .stage canvas.dragging-board { cursor: ns-resize; }
 
+/* Per-string left-side control cluster (big ▲ / ▼ buttons + select badge at each string level) */
+.string-rail-controls {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+}
+
+.string-row-ctrl {
+  position: absolute;
+  transform: translate(-100%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+  padding-right: 12px;
+}
+
+.row-move-btn {
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  border-radius: 9px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(16, 26, 48, 0.92);
+  border: 1px solid rgba(176, 202, 248, 0.34);
+  color: #e6f0ff;
+}
+
+.row-move-btn:hover:enabled,
+.row-move-btn.air-hover:enabled {
+  background: rgba(34, 72, 92, 0.96);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.row-select-btn {
+  min-width: 68px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(11, 18, 34, 0.92);
+  border: 1.5px solid rgba(176, 202, 248, 0.30);
+  color: #dce8ff;
+}
+
+.row-select-btn.selected {
+  background: #18294a;
+  border-color: var(--row-color, #9ff2cb);
+  color: var(--row-color, #9ff2cb);
+  box-shadow: 0 0 14px rgba(159, 242, 203, 0.22);
+}
+
+.string-rail-controls.dense .row-move-btn {
+  width: 30px;
+  height: 24px;
+  font-size: 0.68rem;
+  border-radius: 7px;
+}
+
+.string-rail-controls.dense .row-select-btn {
+  min-width: 58px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 0.70rem;
+}
+
+body.tablet-mode .string-rail-controls:not(.dense) .row-move-btn {
+  width: 40px;
+  height: 36px;
+  font-size: 0.88rem;
+}
+
+body.tablet-mode .string-rail-controls:not(.dense) .row-select-btn {
+  min-width: 76px;
+  height: 36px;
+  font-size: 0.84rem;
+}
+
+@media (max-width: 640px) {
+  .string-row-ctrl {
+    gap: 3px;
+    padding-right: 6px;
+  }
+  .row-move-btn {
+    width: 24px;
+    height: 22px;
+    font-size: 0.62rem;
+    border-radius: 6px;
+  }
+  .row-select-btn {
+    min-width: 44px;
+    height: 22px;
+    padding: 0 6px;
+    font-size: 0.62rem;
+  }
+}
+
 /* Base buttons */
 button {
   font: inherit;

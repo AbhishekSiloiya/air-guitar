@@ -52,25 +52,25 @@ export function replayFrame(timestampMs, width = 1280, height = 720) {
     const wobble = Math.sin((t - 0.9) * 18) * 0.018;
     hands = [sampleHand('right', 0.45, 0.54 + wobble)];
   } else if (t < 2.2) {
-    // Move around the active string end (or lift slowly) to re-arm above
+    // Move around the active string end (right of x=0.86) to re-arm above
     const p = (t - 1.8) / 0.4;
-    hands = [sampleHand('right', 0.45 + p * 0.45, 0.55 - p * 0.23)];
+    hands = [sampleHand('right', 0.45 + p * 0.47, 0.55 - p * 0.23)];
   } else if (t < 2.5) {
     const p = (t - 2.2) / 0.3;
-    hands = [sampleHand('right', 0.90 - p * 0.42, 0.32)];
+    hands = [sampleHand('right', 0.92 - p * 0.44, 0.32)];
   } else if (t < 2.85) {
     const p = (t - 2.5) / 0.35;
     hands = [sampleHand('right', 0.48, 0.32 + p * 0.40)];
   } else if (t < 3.2) {
     const p = (t - 2.85) / 0.35;
-    hands = [sampleHand('right', 0.48 + p * 0.36, 0.72 - p * 0.18)];
+    hands = [sampleHand('right', 0.48 + p * 0.38, 0.72 - p * 0.18)];
   } else if (t < 3.4) {
-    hands = [sampleHand('right', 0.84, 0.54, { pinching: true })];
+    hands = [sampleHand('right', 0.86, 0.54, { pinching: true })];
   } else if (t < 4.5) {
     const p = (t - 3.4) / 1.1;
-    hands = [sampleHand('right', 0.84 - p * 0.34, 0.54, { pinching: true })];
+    hands = [sampleHand('right', 0.86 - p * 0.335, 0.54, { pinching: true })];
   } else if (t < 4.8) {
-    hands = [sampleHand('right', 0.50, 0.54, { pinching: false })];
+    hands = [sampleHand('right', 0.525, 0.54, { pinching: false })];
   } else if (t < 5.4) {
     hands = [];
   } else if (t < 5.9) {

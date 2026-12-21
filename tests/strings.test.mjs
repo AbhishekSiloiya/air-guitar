@@ -125,6 +125,12 @@ test('MultiStringRack adds up to 9 mixed-type strings, removes down to 1, and st
 test('MultiStringRack moves frets up and down within safe vertical bounds', async () => {
   const { MultiStringRack } = await import('../src/strings.mjs');
   const rack = new MultiStringRack();
+
+  // Single string moves vertically when using per-string moveString
+  const singleY = rack.strings[0].getGeometry().y;
+  assert.equal(rack.moveString(rack.strings[0].id, -1), true);
+  assert.ok(rack.strings[0].getGeometry().y < singleY);
+
   for (let i = 0; i < 8; i += 1) rack.addString();
   const baseFirstY = rack.strings[0].getGeometry().y;
 
@@ -138,6 +144,12 @@ test('MultiStringRack moves frets up and down within safe vertical bounds', asyn
   rack.setVerticalOffset(1.0);
   const clampedMax = rack.verticalOffset;
   assert.ok(clampedMax < 0.15 && rack.strings[8].getGeometry().y <= 0.86);
+
+  // Per-string move swaps adjacent rows cleanly with 2+ strings
+  const secondId = rack.strings[1].id;
+  assert.equal(rack.moveString(secondId, -1), true);
+  assert.equal(rack.strings[0].id, secondId);
+  assert.equal(rack.moveString(secondId, -1), false);
 });
 
 test('two independent fingers pluck different strings simultaneously at different velocities', async () => {

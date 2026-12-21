@@ -417,6 +417,28 @@ export class MultiStringRack {
     return this.getSelected();
   }
 
+  /**
+   * Move a specific string row up (-1) or down (+1).
+   * With 1 string, shifts it vertically on screen; with 2+ strings, swaps row order cleanly.
+   */
+  moveString(id, direction) {
+    const idx = this.strings.findIndex((s) => s.id === id);
+    if (idx === -1) return false;
+    if (this.strings.length === 1) {
+      const prev = this.verticalOffset;
+      this.nudgeVerticalOffset(direction < 0 ? -0.04 : 0.04);
+      return this.verticalOffset !== prev;
+    }
+    const targetIdx = idx + (direction < 0 ? -1 : 1);
+    if (targetIdx < 0 || targetIdx >= this.strings.length) return false;
+    const temp = this.strings[idx];
+    this.strings[idx] = this.strings[targetIdx];
+    this.strings[targetIdx] = temp;
+    this.selectedId = id;
+    this.layoutStrings({ compactHeight: this.compactHeight });
+    return true;
+  }
+
   addString({ stringType = this.defaultType, baseId = null } = {}) {
     if (this.strings.length >= this.maxStrings) return null;
     const typeObj = getStringType(stringType);

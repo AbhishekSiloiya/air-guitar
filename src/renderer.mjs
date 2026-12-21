@@ -316,7 +316,7 @@ export class StringStageRenderer {
       const p3 = Math.sin(vib.phase * 3.04 - 0.2);
       const harmonic2 = Math.sin(2 * Math.PI * vib.pickPos) * 0.34;
       const harmonic3 = Math.sin(3 * Math.PI * vib.pickPos) * 0.16;
-      const sampleCount = 56;
+      const sampleCount = 36;
 
       const drawWave = (ampScale, style, lineWidth) => {
         ctx.strokeStyle = style;
@@ -352,23 +352,8 @@ export class StringStageRenderer {
       drawWave(1.0, strGrad, gauge);
       drawWave(1.0, 'rgba(255, 255, 255, 0.72)', Math.max(0.9, gauge * 0.32));
 
-      // Left clickable string selector badge
-      const badgeX = nutPx - 12 - badgeW;
-      const badgeY = yPx - badgeH / 2;
-      if (badgeX >= 4) {
-        ctx.fillStyle = isSelected ? '#162442' : 'rgba(11, 18, 34, 0.88)';
-        ctx.strokeStyle = isSelected ? strokeColor : 'rgba(176, 202, 248, 0.28)';
-        ctx.lineWidth = isSelected ? 1.8 : 1;
-        roundRectPath(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.font = `700 ${count >= 7 ? 9.5 : count >= 5 ? 10 : 11}px system-ui, -apple-system, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = isSelected ? strokeColor : 'rgba(226, 236, 255, 0.86)';
-        ctx.fillText(`${pitch.label}·${type.shortLabel}`, badgeX + badgeW / 2, yPx + 0.5);
-      }
+      // Left badge + big ▲ / ▼ buttons are rendered as real HTML buttons in #string-rail-controls
+      // (better touch targets, keyboard accessibility, and automatic 2s Camera dwell support!).
 
       // Slimmer right movable bridge knob
       const isGrabbed = inst.draggingBridge;

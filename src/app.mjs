@@ -19,6 +19,7 @@ const DWELL_STORAGE_KEY = 'air-guitar-dwell-ms-v1';
 const stageEl = document.getElementById('stage');
 const videoEl = document.getElementById('video');
 const canvasEl = document.getElementById('stage-canvas');
+const railControlsEl = document.getElementById('string-rail-controls');
 const feedbackEl = document.getElementById('feedback');
 const gestureStripEl = document.getElementById('gesture-strip');
 const dwellHintChipEl = document.getElementById('dwell-hint-chip');
@@ -109,6 +110,98 @@ let dwellGraceAt = 0;
 let dwellElapsedBeforePause = 0;
 let dwellCooldownUntil = 0;
 let hoveredUiBtn = null;
+let cachedBtnRects = [];
+let cachedBtnRectsAt = 0;
+let btnRectsDirty = true;
+
+function invalidateDwellRects() {
+  btnRectsDirty = true;
+}
+
+/**
+ * Sync the real HTML per-string left control clusters (big ▲ / ▼ buttons + select badge).
+ * Only rebuilds DOM nodes when string count changes; otherwise updates positions & labels in place.
+ */
+function syncStringRailControls() {
+  const strings = rack.strings;
+  const count = strings.length;
+  const sel = rack.getSelected();
+  const w = renderer.width;
+  const h = renderer.height;
+  const vBounds = rack.getVerticalBounds();
+  railControlsEl.classList.toggle('dense', count >= 7 || h < 460);
+
+  while (railControlsEl.children.length > count) {
+    railControlsEl.lastElementChild.remove();
+  }
+
+  for (let i = 0; i < count; i += 1) {
+    const inst = strings[i];
+    const geo = inst.getGeometry();
+    const pitch = inst.getPitch();
+    const type = inst.stringType;
+    const isSel = inst.id === sel.id;
+    const rowColor = type.id === 'acoustic' ? `hsl(${pitch.hue}, 88%, 68%)` : type.tintHex;
+
+    let row = railControlsEl.children[i];
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'string-row-ctrl';
+      row.innerHTML =
+        '<button type="button" class="row-move-btn" data-move="-1" title="Move string up" aria-label="Move string up">▲</button>' +
+        '<button type="button" class="row-move-btn" data-move="1" title="Move string down" aria-label="Move string down">▼</button>' +
+        '<button type="button" class="row-select-btn"></button>';
+
+      row.querySelector('[data-move="-1"]').addEventListener('click', () => {
+        const id = row.dataset.stringId;
+        if (rack.moveString(id, -1)) {
+          const moved = rack.getSelected();
+          updatePitchUi(moved);
+          setStatus(rack.strings.length === 1 ? 'Moved string up.' : `Moved ${moved.getPitch().label} string up.`);
+          requestRender();
+        }
+      });
+      row.querySelector('[data-move="1"]').addEventListener('click', () => {
+        const id = row.dataset.stringId;
+        if (rack.moveString(id, 1)) {
+          const moved = rack.getSelected();
+          updatePitchUi(moved);
+          setStatus(rack.strings.length === 1 ? 'Moved string down.' : `Moved ${moved.getPitch().label} string down.`);
+          requestRender();
+        }
+      });
+      row.querySelector('.row-select-btn').addEventListener('click', () => {
+        const id = row.dataset.stringId;
+        const target = rack.selectString(id);
+        updatePitchUi(target);
+        setStatus(`Selected String ${rack.strings.indexOf(target) + 1} (${target.getPitch().label} · ${target.stringType.label}).`);
+        requestRender();
+      });
+
+      railControlsEl.appendChild(row);
+    }
+
+    row.dataset.stringId = inst.id;
+    row.style.left = `${Math.round(geo.nutX * w - 4)}px`;
+    row.style.top = `${Math.round(geo.y * h)}px`;
+    row.style.setProperty('--row-color', rowColor);
+
+    const upBtn = row.querySelector('[data-move="-1"]');
+    const downBtn = row.querySelector('[data-move="1"]');
+    const selBtn = row.querySelector('.row-select-btn');
+
+    upBtn.disabled = count === 1 ? rack.verticalOffset <= vBounds.min + 0.002 : i === 0;
+    downBtn.disabled = count === 1 ? rack.verticalOffset >= vBounds.max - 0.002 : i === count - 1;
+    upBtn.setAttribute('aria-label', count === 1 ? 'Move string up' : `Move string ${i + 1} up`);
+    downBtn.setAttribute('aria-label', count === 1 ? 'Move string down' : `Move string ${i + 1} down`);
+
+    selBtn.textContent = `${pitch.label}·${type.shortLabel}`;
+    selBtn.classList.toggle('selected', isSel);
+    selBtn.setAttribute('aria-pressed', String(isSel));
+    selBtn.setAttribute('aria-label', `Select string ${i + 1}: ${pitch.label} ${type.label}`);
+  }
+  invalidateDwellRects();
+}
 
 function loadDwellMs() {
   try {
@@ -179,6 +272,7 @@ function updateControlsUi() {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-pressed', String(active));
   }
+  syncStringRailControls();
 }
 
 function updatePitchUi(targetInst = rack.getSelected()) {
@@ -271,31 +365,6 @@ function canvasNormPoint(event) {
   };
 }
 
-function findLeftBadgeHit(pt) {
-  const w = renderer.width;
-  const h = renderer.height;
-  const count = rack.strings.length;
-  const badgeW = count >= 5 ? 60 : 70;
-  const firstGeo = rack.strings[0].getGeometry();
-  const nutPx = firstGeo.nutX * w;
-  const px = pt.x * w;
-  const py = pt.y * h;
-  const badgeLeft = nutPx - 14 - badgeW;
-  const badgeRight = nutPx - 10;
-  if (px < badgeLeft || px > badgeRight) return null;
-
-  let best = null;
-  let bestDy = 24;
-  for (const inst of rack.strings) {
-    const dy = Math.abs(py - inst.getGeometry().y * h);
-    if (dy < bestDy) {
-      bestDy = dy;
-      best = inst;
-    }
-  }
-  return best;
-}
-
 function findDirectStringHit(pt) {
   const lane = rack.getLaneSpacing();
   const tol = Math.min(0.045, lane * 0.36);
@@ -325,16 +394,14 @@ function isOverMoveHandle(pt, pad = 10) {
 function updateHoverCursor(pt) {
   const aspect = renderer.width / Math.max(1, renderer.height);
   const moveHit = isOverMoveHandle(pt);
-  const badge = !moveHit ? findLeftBadgeHit(pt) : null;
   const bridge = !moveHit ? rack.findBridgeHit(pt, aspect) : null;
-  const str = !moveHit && !bridge && !badge ? findDirectStringHit(pt) : null;
+  const str = !moveHit && !bridge ? findDirectStringHit(pt) : null;
 
   hoverMoveHandle = moveHit;
   hoverBridgeId = bridge?.id ?? null;
   hoverStringId = str?.id ?? null;
   canvasEl.classList.toggle('hover-move', moveHit && !boardDragState);
   canvasEl.classList.toggle('hover-bridge', Boolean(bridge) && !rack.isDraggingAnyBridge());
-  canvasEl.classList.toggle('hover-badge', Boolean(badge));
   canvasEl.classList.toggle('dragging-bridge', rack.isDraggingAnyBridge());
   canvasEl.classList.toggle('dragging-board', Boolean(boardDragState));
 }
@@ -355,17 +422,7 @@ canvasEl.addEventListener('pointerdown', (event) => {
     return;
   }
 
-  // 1. Clicking a left nut badge selects that string for editing (open pitch & type).
-  const badgeHit = findLeftBadgeHit(pt);
-  if (badgeHit) {
-    rack.selectString(badgeHit.id);
-    updatePitchUi(badgeHit);
-    setStatus(`Selected String ${rack.strings.indexOf(badgeHit) + 1} (${badgeHit.getPitch().label} · ${badgeHit.stringType.label}).`);
-    requestRender();
-    return;
-  }
-
-  // 2. Grabbing any movable bridge knob tunes that string.
+  // 1. Grabbing any movable bridge knob tunes that string.
   const bridgeHit = rack.findBridgeHit(pt, aspect);
   if (bridgeHit) {
     rack.selectString(bridgeHit.id);
@@ -405,6 +462,7 @@ canvasEl.addEventListener('pointermove', (event) => {
   if (role === 'move-board' && boardDragState?.pointerId === `ptr-${event.pointerId}`) {
     rack.setVerticalOffset(boardDragState.startOffset + (pt.y - boardDragState.startY));
     updateControlsUi();
+    syncStringRailControls();
     requestRender();
     return;
   }
@@ -470,6 +528,7 @@ soundToggleBtn.addEventListener('click', () => {
   stringAudio.setEnabled(next);
   updateSoundUi();
   if (next) {
+    stringAudio.prewarm(rack.strings);
     triggerStrumAll(0.58);
   } else {
     setStatus('Sound muted.');
@@ -486,6 +545,7 @@ addStringBtn.addEventListener('click', () => {
   updatePitchUi(added);
   setStatus(`Added String ${rack.strings.length}: ${added.getPitch().label} (${added.stringType.label}).`);
   if (stringAudio.enabled) {
+    stringAudio.prewarm([added]);
     const ev = added.triggerPluck({ velocity: 0.68, pickPos: 0.45 });
     rack.recordPluckForChord(ev);
     showPluckFeedback(ev, { quietStatus: true });
@@ -504,6 +564,7 @@ removeStringBtn.addEventListener('click', () => {
 moveUpBtn.addEventListener('click', () => {
   rack.nudgeVerticalOffset(-0.035);
   updateControlsUi();
+  syncStringRailControls();
   setStatus('Moved frets up.');
   requestRender();
 });
@@ -511,6 +572,7 @@ moveUpBtn.addEventListener('click', () => {
 moveDownBtn.addEventListener('click', () => {
   rack.nudgeVerticalOffset(0.035);
   updateControlsUi();
+  syncStringRailControls();
   setStatus('Moved frets down.');
   requestRender();
 });
@@ -522,6 +584,7 @@ for (const btn of typeBtns) {
     updatePitchUi(sel);
     setStatus(`String ${rack.strings.indexOf(sel) + 1} set to ${type.label} (${type.description}).`);
     if (stringAudio.enabled) {
+      stringAudio.prewarm([sel]);
       const ev = sel.triggerPluck({ velocity: 0.72, pickPos: 0.42 });
       rack.recordPluckForChord(ev);
       showPluckFeedback(ev, { quietStatus: true });
@@ -627,6 +690,7 @@ window.addEventListener('keydown', (event) => {
     event.preventDefault();
     rack.nudgeVerticalOffset(event.key === 'ArrowUp' ? -0.035 : 0.035);
     updateControlsUi();
+    syncStringRailControls();
     setStatus(event.key === 'ArrowUp' ? 'Moved frets up.' : 'Moved frets down.');
     requestRender();
   } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -761,16 +825,26 @@ function clearDwell() {
 }
 
 function findDwellButton(normX, normY) {
+  const now = performance.now();
+  if (btnRectsDirty || now - cachedBtnRectsAt > 250) {
+    cachedBtnRects = [];
+    const buttons = document.querySelectorAll('button:not(:disabled)');
+    for (const btn of buttons) {
+      const r = btn.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      cachedBtnRects.push({ btn, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+    }
+    cachedBtnRectsAt = now;
+    btnRectsDirty = false;
+  }
+
   const vx = normX * window.innerWidth;
   const vy = normY * window.innerHeight;
-  const pad = tabletMode ? 12 : 8;
-  const buttons = document.querySelectorAll('button:not(:disabled)');
-  for (const btn of buttons) {
-    if (btn.offsetParent === null) continue;
-    const r = btn.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) continue;
-    if (vx >= r.left - pad && vx <= r.right + pad && vy >= r.top - pad && vy <= r.bottom + pad) {
-      return btn;
+  const pad = tabletMode ? 10 : 7;
+  for (let i = 0; i < cachedBtnRects.length; i += 1) {
+    const item = cachedBtnRects[i];
+    if (vx >= item.left - pad && vx <= item.right + pad && vy >= item.top - pad && vy <= item.bottom + pad) {
+      return item.btn;
     }
   }
   return null;
@@ -850,7 +924,8 @@ function tick(nowMs) {
   let dwellState = null;
 
   if (mode === 'camera' && handLandmarker && videoEl.readyState >= 2) {
-    const detectInterval = mobileEnv || tabletMode ? 50 : 25;
+    // Zero artificial throttle on desktop; light 20ms guard on mobile only.
+    const detectInterval = mobileEnv ? 20 : 0;
     if (videoEl.currentTime !== lastVideoTime && nowMs - lastDetectAt >= detectInterval) {
       lastVideoTime = videoEl.currentTime;
       lastDetectAt = nowMs;
@@ -880,6 +955,7 @@ function tick(nowMs) {
             if (boardDragState?.pointerId === tip.id) {
               rack.setVerticalOffset(boardDragState.startOffset + (tip.pinchPoint.y - boardDragState.startY));
               updateControlsUi();
+              syncStringRailControls();
             } else if (!boardDragState && tip.finger === 'index' && isOverMoveHandle(tip.pinchPoint, 18)) {
               boardDragState = { pointerId: tip.id, startY: tip.pinchPoint.y, startOffset: rack.verticalOffset };
               setStatus('Sliding frets vertically — release to lock.');
@@ -982,6 +1058,7 @@ requestRender();
 window.addEventListener('resize', () => {
   syncRackLayout();
   renderer.resize();
+  syncStringRailControls();
   requestRender();
 });
 

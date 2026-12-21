@@ -14,9 +14,9 @@ export const settings = Object.freeze({
   dwellCooldownMs: 700,
 
   // Fretboard geometry in normalized viewport coordinates
-  // Kept inside the comfortable center 64% x 68% camera reach zone for tablet/TV play.
-  stringLeftX: 0.16,
-  stringRightMaxX: 0.84,
+  // Leaves generous left room for per-string ▲ / ▼ move buttons while keeping strings centered.
+  stringLeftX: 0.19,
+  stringRightMaxX: 0.86,
   stringY: 0.54,
   maxStrings: 9,
   minLengthRatio: 0.3333, // Up to 19 semitones above open string
@@ -25,13 +25,13 @@ export const settings = Object.freeze({
   bridgeGrabRadiusY: 0.11,
   maxBoardOffsetY: 0.13,
 
-  // String crossing / pluck physics (tuned for responsive multi-finger play)
-  minPluckSpeed: 0.10,    // Normalized Y distance per second
-  maxPluckSpeed: 2.6,     // Maps to velocity 1.0
-  rearmDistance: 0.05,    // Fingertip must clear the string by this normalized Y before re-arming
-  pluckCooldownMs: 75,    // Fast alternating picking without tremor double-triggers
-  maxPointerStepDt: 0.12, // Ignore stale jumps after tracking dropouts
-  maxPointerStepDist: 0.24, // Ignore impossible single-frame teleports / hand swaps
+  // String crossing / pluck physics (snappy multi-finger response)
+  minPluckSpeed: 0.075,   // Triggers immediately even on gentler air plucks
+  maxPluckSpeed: 2.5,     // Maps to velocity 1.0
+  rearmDistance: 0.045,   // Fingertip clears string quickly to re-arm cleanly
+  pluckCooldownMs: 65,    // Snappy alternating picking without tremor double-triggers
+  maxPointerStepDt: 0.18, // Bridges brief webcam frame drops without eating real plucks
+  maxPointerStepDist: 0.28, // Ignore impossible single-frame teleports / hand swaps
 
   // Dual-hand / multi-finger tracking
   twoFingerSpreadMin: 0.048,     // Minimum tip-to-tip gap before middle finger activates independently

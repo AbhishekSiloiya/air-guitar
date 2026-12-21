@@ -392,6 +392,21 @@ export class MultiStringRack {
     return this.setVerticalOffset(this.verticalOffset + delta);
   }
 
+  getNominalSpan() {
+    const n = this.strings.length;
+    if (n <= 1) return { topY: this.compactHeight ? 0.49 : this.config.stringY, bottomY: this.compactHeight ? 0.49 : this.config.stringY };
+    if (this.compactHeight) {
+      return {
+        topY: n <= 3 ? 0.35 : n <= 6 ? 0.31 : 0.29,
+        bottomY: n <= 3 ? 0.60 : n <= 6 ? 0.65 : 0.68,
+      };
+    }
+    return {
+      topY: n === 2 ? 0.45 : n === 3 ? 0.41 : n === 4 ? 0.38 : n === 5 ? 0.36 : n === 6 ? 0.34 : n <= 8 ? 0.32 : 0.305,
+      bottomY: n === 2 ? 0.62 : n === 3 ? 0.66 : n === 4 ? 0.70 : n === 5 ? 0.72 : n === 6 ? 0.74 : n <= 8 ? 0.755 : 0.768,
+    };
+  }
+
   /** Evenly distribute 1..9 strings inside the comfortable TV/camera reach band, preserving custom-dragged Y positions. */
   layoutStrings({ compactHeight = false, clearCustom = false } = {}) {
     this.compactHeight = Boolean(compactHeight);
@@ -401,22 +416,12 @@ export class MultiStringRack {
     this.verticalOffset = clamp(this.verticalOffset, bounds.min, bounds.max);
     const offset = this.verticalOffset;
     const yBounds = this.getStringYBounds();
+    const { topY, bottomY } = this.getNominalSpan();
 
     if (n === 1) {
       const custom = this.customPositions.get(this.strings[0].id);
-      const base = compactHeight ? 0.49 : this.config.stringY;
-      this.strings[0].setY(clamp(custom ?? (base + offset), yBounds.min, yBounds.max));
+      this.strings[0].setY(clamp(custom ?? (topY + offset), yBounds.min, yBounds.max));
       return;
-    }
-
-    let topY;
-    let bottomY;
-    if (compactHeight) {
-      topY = n <= 3 ? 0.35 : n <= 6 ? 0.31 : 0.29;
-      bottomY = n <= 3 ? 0.60 : n <= 6 ? 0.65 : 0.68;
-    } else {
-      topY = n === 2 ? 0.45 : n === 3 ? 0.41 : n === 4 ? 0.38 : n === 5 ? 0.36 : n === 6 ? 0.34 : n <= 8 ? 0.32 : 0.305;
-      bottomY = n === 2 ? 0.62 : n === 3 ? 0.66 : n === 4 ? 0.70 : n === 5 ? 0.72 : n === 6 ? 0.74 : n <= 8 ? 0.755 : 0.768;
     }
 
     const step = (bottomY - topY) / (n - 1);
@@ -427,9 +432,12 @@ export class MultiStringRack {
     }
   }
 
+  /** Fixed nominal lane spacing strictly from string count (never mutates during vertical drag). */
   getLaneSpacing() {
-    if (this.strings.length <= 1) return 0.25;
-    return Math.abs(this.strings[1].getGeometry().y - this.strings[0].getGeometry().y);
+    const n = this.strings.length;
+    if (n <= 1) return 0.25;
+    const { topY, bottomY } = this.getNominalSpan();
+    return (bottomY - topY) / (n - 1);
   }
 
   getSelected() {

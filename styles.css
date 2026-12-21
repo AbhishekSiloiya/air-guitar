@@ -110,9 +110,9 @@ html, body {
 }
 
 .row-select-btn {
-  min-width: 72px;
+  width: 78px;
   height: 34px;
-  padding: 0 12px;
+  padding: 0 8px;
   border-radius: 999px;
   font-size: 0.80rem;
   font-weight: 700;

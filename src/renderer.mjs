@@ -103,7 +103,8 @@ export class StringStageRenderer {
 
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Fretboard geometry (tracks min/max string Y even after individual pinch-dragging)
+    // 1. Fretboard geometry: lane thickness, padding, saddles & handles stay strictly fixed
+    // from nominal string count so dragging a string up/down NEVER changes fret width or thickness.
     const firstGeo = strings[0].getGeometry();
     let minYNorm = firstGeo.y;
     let maxYNorm = firstGeo.y;
@@ -117,7 +118,7 @@ export class StringStageRenderer {
     const fullPx = maxPx - nutPx;
     const lanePx = count === 1
       ? Math.max(48, Math.min(68, h * 0.092))
-      : Math.max(24, ((maxYNorm - minYNorm) * h) / Math.max(1, count - 1));
+      : Math.max(24, rack.getLaneSpacing() * h);
     const padY = count === 1 ? lanePx * 0.5 : Math.max(17, lanePx * 0.52);
     const boardTop = minYNorm * h - padY;
     const boardBottom = maxYNorm * h + padY;

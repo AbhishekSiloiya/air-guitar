@@ -218,4 +218,10 @@ test('MultiStringRack supports free individual string vertical positioning and l
   // Clamps cleanly within safe screen bounds
   assert.equal(rack.setStringY(s2.id, 0.01), rack.getStringYBounds().min);
   assert.equal(rack.setStringY(s2.id, 0.99), rack.getStringYBounds().max);
+
+  // Lane spacing stays strictly fixed from string count regardless of custom vertical drag
+  const spacingBefore = rack.getLaneSpacing();
+  rack.setStringY(s2.id, 0.25);
+  rack.setStringY(s1.id, 0.78);
+  assert.equal(rack.getLaneSpacing(), spacingBefore);
 });

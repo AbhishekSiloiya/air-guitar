@@ -10,8 +10,9 @@ const HAND_CONNECTIONS = [
 ];
 
 /**
- * Retina Canvas renderer for the single-string Air Guitar stage.
- * Keeps mobile/tablet rendering fast via dynamic DPR and zero heavy blur filters.
+ * Retina Canvas renderer for 1 to 6 adjustable Air Guitar strings.
+ * Renders each string's distinct type palette (Acoustic, Nylon, Electric, Bass, Harp)
+ * and keeps mobile/tablet rendering fast via dynamic DPR and zero heavy blur filters.
  */
 export class StringStageRenderer {
   constructor(canvas, { isMobile = false } = {}) {
@@ -21,7 +22,7 @@ export class StringStageRenderer {
     this.width = 1;
     this.height = 1;
     this.dpr = 1;
-    this.trails = new Map(); // id -> Array<{ x, y, age }>
+    this.trails = new Map();
     this.resize();
   }
 
@@ -70,11 +71,11 @@ export class StringStageRenderer {
   }
 
   render({
-    instrument,
+    rack,
     cameraActive = false,
     hands = [],
-    hoverBridge = false,
-    hoverString = false,
+    hoverBridgeId = null,
+    hoverStringId = null,
     cursor = null,
     dwell = null,
     nowMs = performance.now(),
@@ -82,245 +83,281 @@ export class StringStageRenderer {
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
-    const geo = instrument.getGeometry();
-    const pitch = instrument.getPitch();
-    const vib = instrument.vibration;
+    const strings = rack.strings;
+    const count = strings.length;
+    const selected = rack.getSelected();
 
     ctx.clearRect(0, 0, w, h);
 
-    const nutPx = geo.nutX * w;
-    const maxPx = geo.maxX * w;
-    const bridgePx = geo.bridgeX * w;
-    const yPx = geo.y * h;
-    const activePx = Math.max(8, bridgePx - nutPx);
+    // 1. Acoustic stage board behind all strings (expands gracefully from 1 -> 6 strings)
+    const firstGeo = strings[0].getGeometry();
+    const lastGeo = strings[count - 1].getGeometry();
+    const nutPx = firstGeo.nutX * w;
+    const maxPx = firstGeo.maxX * w;
     const fullPx = maxPx - nutPx;
+    const lanePx = count === 1 ? Math.max(56, Math.min(88, h * 0.116)) : Math.max(40, (lastGeo.y - firstGeo.y) * h / Math.max(1, count - 1));
+    const padY = count === 1 ? lanePx * 0.5 : Math.max(30, lanePx * 0.62);
+    const boardTop = firstGeo.y * h - padY;
+    const boardBottom = lastGeo.y * h + padY;
+    const boardH = boardBottom - boardTop;
+    const centerY = (boardTop + boardBottom) * 0.5;
+    const selPitch = selected.getPitch();
 
-    const accent = `hsl(${pitch.hue}, 88%, 68%)`;
-    const accentGlow = `hsla(${pitch.hue}, 92%, 62%, 0.42)`;
-    const accentSoft = `hsla(${pitch.hue}, 85%, 64%, 0.14)`;
-
-    // 1. Subtle acoustic soundhole / stage aura centered behind the active vibrating length
-    const centerActiveX = nutPx + activePx * 0.5;
-    const auraRadius = Math.max(120, Math.min(w * 0.34, activePx * 0.62));
-    const energyBoost = 1 + vib.energy * 0.35;
-    const aura = ctx.createRadialGradient(centerActiveX, yPx, 10, centerActiveX, yPx, auraRadius * energyBoost);
-    aura.addColorStop(0, `hsla(${pitch.hue}, 90%, 60%, ${cameraActive ? 0.13 + vib.energy * 0.16 : 0.18 + vib.energy * 0.22})`);
-    aura.addColorStop(0.55, `hsla(${pitch.hue}, 70%, 38%, ${0.05 + vib.energy * 0.08})`);
-    aura.addColorStop(1, 'rgba(6, 10, 22, 0)');
+    // Soft ambient glow behind the active fretboard
+    const auraR = Math.max(160, Math.min(w * 0.42, fullPx * 0.65));
+    const maxEnergy = strings.reduce((m, s) => Math.max(m, s.vibration.energy), 0);
+    const aura = ctx.createRadialGradient(nutPx + fullPx * 0.5, centerY, 12, nutPx + fullPx * 0.5, centerY, auraR * (1 + maxEnergy * 0.25));
+    aura.addColorStop(0, `hsla(${selPitch.hue}, 82%, 58%, ${(cameraActive ? 0.11 : 0.15) + maxEnergy * 0.14})`);
+    aura.addColorStop(0.55, 'rgba(30, 42, 74, 0.08)');
+    aura.addColorStop(1, 'rgba(5, 8, 17, 0)');
     ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.arc(centerActiveX, yPx, auraRadius * energyBoost, 0, Math.PI * 2);
+    ctx.arc(nutPx + fullPx * 0.5, centerY, auraR * (1 + maxEnergy * 0.25), 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Subtle fretboard / neck rail underneath the full string span
-    const neckHalfH = Math.max(28, Math.min(44, h * 0.058));
-    const neckGrad = ctx.createLinearGradient(nutPx, yPx - neckHalfH, nutPx, yPx + neckHalfH);
-    neckGrad.addColorStop(0, cameraActive ? 'rgba(18, 26, 46, 0.58)' : 'rgba(26, 36, 58, 0.72)');
-    neckGrad.addColorStop(0.5, cameraActive ? 'rgba(12, 18, 34, 0.68)' : 'rgba(15, 22, 38, 0.84)');
-    neckGrad.addColorStop(1, cameraActive ? 'rgba(18, 26, 46, 0.58)' : 'rgba(26, 36, 58, 0.72)');
-    ctx.fillStyle = neckGrad;
-    roundRectPath(ctx, nutPx - 14, yPx - neckHalfH, fullPx + 28, neckHalfH * 2, 16);
+    // Main fretboard panel
+    const boardGrad = ctx.createLinearGradient(nutPx, boardTop, nutPx, boardBottom);
+    boardGrad.addColorStop(0, cameraActive ? 'rgba(18, 26, 46, 0.56)' : 'rgba(26, 36, 58, 0.72)');
+    boardGrad.addColorStop(0.5, cameraActive ? 'rgba(11, 17, 32, 0.66)' : 'rgba(14, 21, 36, 0.84)');
+    boardGrad.addColorStop(1, cameraActive ? 'rgba(18, 26, 46, 0.56)' : 'rgba(26, 36, 58, 0.72)');
+    ctx.fillStyle = boardGrad;
+    roundRectPath(ctx, nutPx - 16, boardTop, fullPx + 32, boardH, 18);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(180, 206, 250, 0.18)';
+    ctx.strokeStyle = 'rgba(180, 206, 250, 0.2)';
     ctx.lineWidth = 1.25;
     ctx.stroke();
 
-    // Active vibrating span tint inside the rail
-    ctx.fillStyle = accentSoft;
-    roundRectPath(ctx, nutPx, yPx - neckHalfH + 2, activePx, neckHalfH * 2 - 4, 12);
-    ctx.fill();
-
-    // 3. Fret / semitone tick markers along the rail
-    const frets = buildFretMarkers(instrument.base, instrument.config.minLengthRatio, instrument.config.maxLengthRatio);
+    // 2. Shared fret tick markers aligned to the SELECTED string's open pitch
+    const frets = buildFretMarkers(selected.base, selected.config.minLengthRatio, selected.config.maxLengthRatio);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     for (const fret of frets) {
       const fx = nutPx + fullPx * fret.ratio;
-      const isActiveSide = fx <= bridgePx + 2;
-      const isCurrent = fret.midi === pitch.midi;
-      const tickH = fret.isKeyAnchor ? neckHalfH * 0.92 : fret.isNatural ? neckHalfH * 0.68 : neckHalfH * 0.42;
-
+      const isCurrent = fret.midi === selPitch.midi;
       ctx.strokeStyle = isCurrent
-        ? `hsl(${fret.hue}, 92%, 72%)`
-        : isActiveSide
-          ? (fret.isKeyAnchor ? 'rgba(226, 238, 255, 0.46)' : 'rgba(196, 214, 245, 0.24)')
-          : 'rgba(160, 180, 210, 0.12)';
-      ctx.lineWidth = isCurrent ? 2.5 : fret.isKeyAnchor ? 1.5 : 1;
+        ? `hsla(${fret.hue}, 92%, 72%, 0.75)`
+        : fret.isKeyAnchor
+          ? 'rgba(226, 238, 255, 0.34)'
+          : fret.isNatural
+            ? 'rgba(196, 214, 245, 0.16)'
+            : 'rgba(160, 180, 210, 0.08)';
+      ctx.lineWidth = isCurrent ? 2.2 : fret.isKeyAnchor ? 1.4 : 1;
       ctx.beginPath();
-      ctx.moveTo(fx, yPx - tickH);
-      ctx.lineTo(fx, yPx + tickH);
+      ctx.moveTo(fx, boardTop + 6);
+      ctx.lineTo(fx, boardBottom - 6);
       ctx.stroke();
 
-      // Label key musical anchors & natural scale notes cleanly without crowding narrow screens.
       const showLabel = w < 640
         ? (fret.semitone === 0 || fret.isOctave || fret.semitone === 7 || fret.semitone === 19 || isCurrent)
         : (fret.isKeyAnchor || fret.isNatural || isCurrent);
 
-      if (showLabel) {
-        ctx.font = `${isCurrent ? '700' : '600'} ${isCurrent ? (w < 640 ? 12 : 14) : (w < 640 ? 10 : 11.5)}px system-ui, -apple-system, sans-serif`;
+      if (showLabel && h >= 460) {
+        ctx.font = `${isCurrent ? '700' : '600'} ${isCurrent ? (w < 640 ? 11.5 : 13.5) : (w < 640 ? 9.5 : 11)}px system-ui, -apple-system, sans-serif`;
         ctx.fillStyle = isCurrent
           ? `hsl(${fret.hue}, 95%, 80%)`
-          : isActiveSide
-            ? 'rgba(220, 234, 255, 0.72)'
-            : 'rgba(165, 182, 210, 0.34)';
-        ctx.fillText(fret.semitone === 0 || fret.isOctave ? fret.label : fret.name, fx, yPx + neckHalfH + 18);
+          : 'rgba(218, 232, 255, 0.65)';
+        ctx.fillText(fret.semitone === 0 || fret.isOctave ? fret.label : fret.name, fx, boardBottom + 10);
       }
     }
 
-    // 4. Inactive / muted dead tail of the string (right of movable bridge)
-    if (maxPx - bridgePx > 4) {
+    // 3. Subtle top cue above the board when idle
+    if (maxEnergy < 0.05 && !rack.isDraggingAnyBridge() && h >= 460) {
       ctx.save();
-      ctx.setLineDash([7, 7]);
-      ctx.strokeStyle = 'rgba(180, 198, 226, 0.26)';
-      ctx.lineWidth = Math.max(1.8, instrument.base.gauge * 0.7);
-      ctx.beginPath();
-      ctx.moveTo(bridgePx, yPx);
-      ctx.lineTo(maxPx, yPx);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 5. Soft pluck zone hint above/below the active string when idle
-    if (vib.energy < 0.05 && !instrument.draggingBridge) {
-      ctx.save();
-      ctx.font = `600 ${w < 640 ? 11 : 12.5}px system-ui, -apple-system, sans-serif`;
-      ctx.fillStyle = hoverString ? 'rgba(232, 244, 255, 0.85)' : 'rgba(198, 214, 242, 0.48)';
+      ctx.font = `600 ${w < 640 ? 10.5 : 12}px system-ui, -apple-system, sans-serif`;
+      ctx.fillStyle = 'rgba(198, 214, 242, 0.56)';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.fillText(cameraActive ? '↕ Sweep finger across string to pluck' : '↕ Swipe or click string to pluck', centerActiveX, yPx - neckHalfH - 12);
+      const cue = count > 1
+        ? (cameraActive ? '↕ Sweep across strings to strum · Tap left badge to select' : '↕ Swipe across strings to strum · Tap left badge to edit')
+        : (cameraActive ? '↕ Sweep finger across string to pluck' : '↕ Swipe or click string to pluck');
+      ctx.fillText(cue, nutPx + fullPx * 0.5, boardTop - 12);
       ctx.restore();
     }
 
-    // 6. Crossing ripple bursts
-    for (const r of instrument.ripples) {
-      const progress = Math.min(1, r.age / r.maxAge);
-      const ease = 1 - Math.pow(1 - progress, 3);
-      const radius = 14 + ease * (76 + r.velocity * 68);
-      const alpha = (1 - progress) * (0.45 + r.velocity * 0.35);
-      ctx.strokeStyle = `hsla(${r.hue}, 95%, 74%, ${alpha.toFixed(3)})`;
-      ctx.lineWidth = Math.max(1.2, (1 - progress) * 4.5);
-      ctx.beginPath();
-      ctx.arc(r.x * w, r.y * h, radius, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // 7. Vibrating active string (standing wave with fundamental + 2nd/3rd harmonics)
-    const maxAmpPx = instrument.config.waveBaseAmp * h;
-    const amp = vib.energy * maxAmpPx * vib.direction;
-    const p1 = Math.sin(vib.phase);
-    const p2 = Math.sin(vib.phase * 2.02 + 0.3);
-    const p3 = Math.sin(vib.phase * 3.04 - 0.2);
-    const harmonic2 = Math.sin(2 * Math.PI * vib.pickPos) * 0.34;
-    const harmonic3 = Math.sin(3 * Math.PI * vib.pickPos) * 0.16;
-
-    const sampleCount = 72;
-    const drawWave = (ampScale, strokeStyle, lineWidth) => {
-      ctx.strokeStyle = strokeStyle;
-      ctx.lineWidth = lineWidth;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      for (let i = 0; i <= sampleCount; i += 1) {
-        const u = i / sampleCount;
-        const x = nutPx + u * activePx;
-        const shape =
-          Math.sin(Math.PI * u) * p1 +
-          Math.sin(2 * Math.PI * u) * p2 * harmonic2 +
-          Math.sin(3 * Math.PI * u) * p3 * harmonic3;
-        const y = yPx + shape * amp * ampScale;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    };
-
-    // Motion-blur ghost echoes when vibrating vigorously
-    if (vib.energy > 0.04) {
-      drawWave(-0.75, `hsla(${pitch.hue}, 90%, 70%, ${(vib.energy * 0.22).toFixed(3)})`, instrument.base.gauge + 6);
-      drawWave(1.0, accentGlow, instrument.base.gauge + (hoverString ? 10 : 7));
-    } else if (hoverString) {
-      drawWave(0, accentGlow, instrument.base.gauge + 8);
-    }
-
-    // Wound-string metallic core highlight
-    const stringGrad = ctx.createLinearGradient(nutPx, yPx, bridgePx, yPx);
-    stringGrad.addColorStop(0, '#f8fbff');
-    stringGrad.addColorStop(0.5, accent);
-    stringGrad.addColorStop(1, '#fff8ea');
-    drawWave(1.0, stringGrad, instrument.base.gauge + (vib.energy > 0.05 ? 0.6 : 0));
-
-    // Crisp bright center sheen
-    drawWave(1.0, 'rgba(255, 255, 255, 0.75)', Math.max(1.1, instrument.base.gauge * 0.34));
-
-    // 8. Left fixed nut anchor
-    const nutH = neckHalfH + 10;
-    const nutGrad = ctx.createLinearGradient(nutPx - 8, yPx - nutH, nutPx + 8, yPx + nutH);
+    // 4. Shared left brass nut bar
+    const nutGrad = ctx.createLinearGradient(nutPx - 8, boardTop - 6, nutPx + 8, boardBottom + 6);
     nutGrad.addColorStop(0, '#f4d9a6');
     nutGrad.addColorStop(0.5, '#c79e5e');
     nutGrad.addColorStop(1, '#6f532a');
     ctx.fillStyle = nutGrad;
-    roundRectPath(ctx, nutPx - 9, yPx - nutH, 18, nutH * 2, 7);
+    roundRectPath(ctx, nutPx - 8, boardTop - 6, 16, boardH + 12, 7);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 240, 210, 0.55)';
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
 
-    // Small fixed end anchor label
-    ctx.font = '600 10.5px system-ui, -apple-system, sans-serif';
-    ctx.fillStyle = 'rgba(220, 232, 252, 0.52)';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText('Nut', nutPx, yPx + nutH + 8);
+    // 5. Render each string row independently
+    const handleRBase = count === 1 ? 22 : count <= 3 ? 17 : count <= 4 ? 15 : 13;
+    const maxAmpPx = Math.min(selected.config.waveBaseAmp * h, count === 1 ? h * 0.052 : Math.max(12, lanePx * 0.36));
 
-    // 9. Right movable bridge / tuning slider handle (big, unmistakable target!)
-    const isGrabbed = instrument.draggingBridge;
-    const handleR = isGrabbed ? 27 : hoverBridge ? 25 : 22;
+    for (let idx = 0; idx < count; idx += 1) {
+      const inst = strings[idx];
+      const isSelected = inst.id === selected.id;
+      const isHoverBridge = inst.id === hoverBridgeId;
+      const isHoverString = inst.id === hoverStringId;
+      const geo = inst.getGeometry();
+      const pitch = inst.getPitch();
+      const vib = inst.vibration;
+      const type = inst.stringType;
+      const yPx = geo.y * h;
+      const bridgePx = geo.bridgeX * w;
+      const activePx = Math.max(8, bridgePx - nutPx);
+      const gauge = Math.max(1.8, inst.base.gauge * type.gaugeMult * (count >= 5 ? 0.85 : 1.0));
+      const strokeColor = type.id === 'acoustic'
+        ? `hsl(${pitch.hue}, 88%, 68%)`
+        : type.tintHex;
+      const glowColor = type.id === 'acoustic'
+        ? `hsla(${pitch.hue}, 92%, 62%, 0.42)`
+        : hexToRgba(type.tintHex, 0.42 * Math.min(1.2, type.glowStrength));
 
-    if (hoverBridge || isGrabbed) {
-      ctx.fillStyle = `hsla(${pitch.hue}, 95%, 68%, 0.25)`;
-      ctx.beginPath();
-      ctx.arc(bridgePx, yPx, handleR + 13, 0, Math.PI * 2);
+      // Selected lane highlight strip
+      if (isSelected && count > 1) {
+        ctx.fillStyle = hexToRgba(type.tintHex, 0.09);
+        roundRectPath(ctx, nutPx + 8, yPx - Math.min(26, lanePx * 0.44), fullPx - 12, Math.min(52, lanePx * 0.88), 10);
+        ctx.fill();
+      }
+
+      // Inactive dead tail right of movable bridge
+      if (maxPx - bridgePx > 4) {
+        ctx.save();
+        ctx.setLineDash([6, 6]);
+        ctx.strokeStyle = 'rgba(180, 198, 226, 0.22)';
+        ctx.lineWidth = Math.max(1.5, gauge * 0.65);
+        ctx.beginPath();
+        ctx.moveTo(bridgePx, yPx);
+        ctx.lineTo(maxPx, yPx);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Crossing ripple bursts on this string
+      for (const r of inst.ripples) {
+        const progress = Math.min(1, r.age / r.maxAge);
+        const ease = 1 - Math.pow(1 - progress, 3);
+        const radius = 10 + ease * ((count === 1 ? 76 : 44) + r.velocity * (count === 1 ? 66 : 36));
+        const alpha = (1 - progress) * (0.45 + r.velocity * 0.35);
+        ctx.strokeStyle = type.id === 'acoustic'
+          ? `hsla(${r.hue}, 95%, 74%, ${alpha.toFixed(3)})`
+          : hexToRgba(type.tintHex, alpha);
+        ctx.lineWidth = Math.max(1.2, (1 - progress) * (count === 1 ? 4.5 : 3.2));
+        ctx.beginPath();
+        ctx.arc(r.x * w, r.y * h, radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Standing-wave vibration path
+      const amp = vib.energy * maxAmpPx * vib.direction;
+      const p1 = Math.sin(vib.phase);
+      const p2 = Math.sin(vib.phase * 2.02 + 0.3);
+      const p3 = Math.sin(vib.phase * 3.04 - 0.2);
+      const harmonic2 = Math.sin(2 * Math.PI * vib.pickPos) * 0.34;
+      const harmonic3 = Math.sin(3 * Math.PI * vib.pickPos) * 0.16;
+      const sampleCount = 64;
+
+      const drawWave = (ampScale, style, lineWidth) => {
+        ctx.strokeStyle = style;
+        ctx.lineWidth = lineWidth;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let i = 0; i <= sampleCount; i += 1) {
+          const u = i / sampleCount;
+          const x = nutPx + u * activePx;
+          const shape =
+            Math.sin(Math.PI * u) * p1 +
+            Math.sin(2 * Math.PI * u) * p2 * harmonic2 +
+            Math.sin(3 * Math.PI * u) * p3 * harmonic3;
+          const y = yPx + shape * amp * ampScale;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      };
+
+      if (vib.energy > 0.04) {
+        drawWave(-0.72, hexToRgba(type.tintHex, vib.energy * 0.24), gauge + 5);
+        drawWave(1.0, glowColor, gauge + (isHoverString ? 10 : 7));
+      } else if (isHoverString || (isSelected && count > 1)) {
+        drawWave(0, glowColor, gauge + (isHoverString ? 7 : 4));
+      }
+
+      const strGrad = ctx.createLinearGradient(nutPx, yPx, bridgePx, yPx);
+      strGrad.addColorStop(0, '#f8fbff');
+      strGrad.addColorStop(0.5, strokeColor);
+      strGrad.addColorStop(1, '#fff8ea');
+      drawWave(1.0, strGrad, gauge);
+      drawWave(1.0, 'rgba(255, 255, 255, 0.72)', Math.max(1.0, gauge * 0.34));
+
+      // Left clickable string selector badge (note + voice type code!)
+      const badgeW = count >= 5 ? 60 : 70;
+      const badgeH = count === 1 ? 30 : Math.min(28, Math.max(22, lanePx * 0.62));
+      const badgeX = nutPx - 14 - badgeW;
+      const badgeY = yPx - badgeH / 2;
+      if (badgeX >= 4) {
+        ctx.fillStyle = isSelected ? '#15223d' : 'rgba(11, 18, 34, 0.86)';
+        ctx.strokeStyle = isSelected ? strokeColor : 'rgba(176, 202, 248, 0.28)';
+        ctx.lineWidth = isSelected ? 2 : 1;
+        roundRectPath(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.font = `700 ${count >= 5 ? 10.5 : 11.5}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isSelected ? strokeColor : 'rgba(226, 236, 255, 0.86)';
+        ctx.fillText(`${pitch.label} · ${type.shortLabel}`, badgeX + badgeW / 2, yPx + 0.5);
+      }
+
+      // Movable right bridge knob
+      const isGrabbed = inst.draggingBridge;
+      const handleR = isGrabbed ? handleRBase + 4 : isHoverBridge ? handleRBase + 2.5 : handleRBase;
+      if (isHoverBridge || isGrabbed) {
+        ctx.fillStyle = hexToRgba(type.tintHex, 0.24);
+        ctx.beginPath();
+        ctx.arc(bridgePx, yPx, handleR + 10, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const saddleHalfH = count === 1 ? 46 : Math.min(24, lanePx * 0.44);
+      ctx.fillStyle = isGrabbed ? strokeColor : '#e9f1ff';
+      roundRectPath(ctx, bridgePx - 4, yPx - saddleHalfH, 8, saddleHalfH * 2, 4);
       ctx.fill();
+
+      ctx.fillStyle = isGrabbed ? strokeColor : '#111b30';
+      ctx.strokeStyle = isGrabbed ? '#ffffff' : strokeColor;
+      ctx.lineWidth = isGrabbed ? 3 : 2.5;
+      ctx.beginPath();
+      ctx.arc(bridgePx, yPx, handleR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const arrow = count === 1 ? 8 : 5.5;
+      ctx.strokeStyle = isGrabbed ? '#0a1220' : '#f4f8ff';
+      ctx.lineWidth = count === 1 ? 2.4 : 2;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bridgePx - arrow, yPx);
+      ctx.lineTo(bridgePx - arrow * 0.4, yPx - arrow * 0.55);
+      ctx.moveTo(bridgePx - arrow, yPx);
+      ctx.lineTo(bridgePx - arrow * 0.4, yPx + arrow * 0.55);
+      ctx.moveTo(bridgePx + arrow, yPx);
+      ctx.lineTo(bridgePx + arrow * 0.4, yPx - arrow * 0.55);
+      ctx.moveTo(bridgePx + arrow, yPx);
+      ctx.lineTo(bridgePx + arrow * 0.4, yPx + arrow * 0.55);
+      ctx.stroke();
+
+      if (count === 1 || isGrabbed || isHoverBridge) {
+        ctx.font = `700 ${w < 640 ? 10 : 11.5}px system-ui, -apple-system, sans-serif`;
+        ctx.fillStyle = isGrabbed || isHoverBridge ? '#ffffff' : strokeColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(
+          isGrabbed ? `${pitch.label} · ${Math.round(pitch.lengthRatio * 100)}%` : 'Drag to tune',
+          bridgePx,
+          yPx - saddleHalfH - 8,
+        );
+      }
     }
 
-    // Vertical sliding saddle bar behind the knob
-    ctx.fillStyle = isGrabbed ? accent : '#e9f1ff';
-    roundRectPath(ctx, bridgePx - 5, yPx - neckHalfH - 12, 10, (neckHalfH + 12) * 2, 5);
-    ctx.fill();
-
-    // Main circular grab handle
-    ctx.fillStyle = isGrabbed ? `hsl(${pitch.hue}, 92%, 72%)` : '#111b30';
-    ctx.strokeStyle = isGrabbed ? '#ffffff' : accent;
-    ctx.lineWidth = isGrabbed ? 3.5 : 3;
-    ctx.beginPath();
-    ctx.arc(bridgePx, yPx, handleR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Left/right arrows inside knob so affordance is instant with zero reading
-    ctx.strokeStyle = isGrabbed ? '#0a1220' : '#f4f8ff';
-    ctx.lineWidth = 2.4;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(bridgePx - 9, yPx);
-    ctx.lineTo(bridgePx - 4, yPx - 5);
-    ctx.moveTo(bridgePx - 9, yPx);
-    ctx.lineTo(bridgePx - 4, yPx + 5);
-    ctx.moveTo(bridgePx + 9, yPx);
-    ctx.lineTo(bridgePx + 4, yPx - 5);
-    ctx.moveTo(bridgePx + 9, yPx);
-    ctx.lineTo(bridgePx + 4, yPx + 5);
-    ctx.stroke();
-
-    // Label below knob
-    ctx.font = `700 ${w < 640 ? 10.5 : 11.5}px system-ui, -apple-system, sans-serif`;
-    ctx.fillStyle = isGrabbed || hoverBridge ? '#ffffff' : accent;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(isGrabbed ? `${pitch.label} · ${Math.round(pitch.lengthRatio * 100)}%` : 'Drag to tune', bridgePx, yPx - neckHalfH - 18);
-
-    // 10. Pointer / fingertip comet trails
+    // 6. Pointer / fingertip comet trails
     for (const list of this.trails.values()) {
       if (list.length < 2) continue;
       for (let i = 1; i < list.length; i += 1) {
@@ -328,7 +365,7 @@ export class StringStageRenderer {
         const b = list[i];
         const age = Math.min(1, (nowMs - b.t) / 220);
         const alpha = (1 - age) * 0.65;
-        ctx.strokeStyle = `hsla(${pitch.hue}, 95%, 78%, ${alpha.toFixed(3)})`;
+        ctx.strokeStyle = `hsla(${selPitch.hue}, 95%, 78%, ${alpha.toFixed(3)})`;
         ctx.lineWidth = Math.max(1.5, (1 - age) * 6.5);
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -338,7 +375,7 @@ export class StringStageRenderer {
       }
     }
 
-    // 11. Subtle hand skeletons & pinch rings in Camera mode
+    // 7. Hand skeletons & pinch rings in Camera mode
     if (cameraActive && hands.length > 0) {
       for (const hand of hands) {
         const pts = hand.landmarks;
@@ -351,18 +388,16 @@ export class StringStageRenderer {
         }
         ctx.stroke();
 
-        // Fingertip pluck orb
-        ctx.fillStyle = hand.pinching ? accent : '#ffffff';
-        ctx.strokeStyle = hand.pinching ? '#ffffff' : accent;
+        ctx.fillStyle = hand.pinching ? '#9ff2cb' : '#ffffff';
+        ctx.strokeStyle = hand.pinching ? '#ffffff' : '#9ff2cb';
         ctx.lineWidth = 2.5;
         ctx.beginPath();
         ctx.arc(hand.tip.x * w, hand.tip.y * h, hand.pinching ? 10 : 8, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
-        // Pinch ring
         if (hand.pinch) {
-          ctx.strokeStyle = accent;
+          ctx.strokeStyle = '#9ff2cb';
           ctx.lineWidth = 3;
           ctx.beginPath();
           ctx.arc(hand.pinch.x * w, hand.pinch.y * h, 19, 0, Math.PI * 2);
@@ -371,7 +406,7 @@ export class StringStageRenderer {
       }
     }
 
-    // 12. Circular dwell-to-click ring on UI buttons (Globe v1.2.0 learning)
+    // 8. Circular dwell-to-click ring on UI buttons
     if (cameraActive && cursor?.visible && dwell && dwell.progress > 0.02) {
       const cx = cursor.x * w;
       const cy = cursor.y * h;
@@ -401,4 +436,12 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, radius);
   ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
+}
+
+function hexToRgba(hex, alpha) {
+  const clean = hex.replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
 }

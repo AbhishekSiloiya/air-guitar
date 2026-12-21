@@ -24,9 +24,9 @@ test('shorter string produces the C, C♯, D, D♯ progression from the brief', 
 });
 
 test('all base string presets map cleanly to audible speaker frequencies', () => {
-  assert.equal(BASE_STRINGS.length, 5);
+  assert.equal(BASE_STRINGS.length, 9);
   for (const s of BASE_STRINGS) {
-    assert.ok(s.freq >= 120 && s.freq <= 300, `${s.id} freq out of warm range`);
+    assert.ok(s.freq >= 90 && s.freq <= 360, `${s.id} freq out of warm range`);
     assert.ok(Math.abs(midiToFreq(s.midi) - s.freq) < 0.05);
     assert.ok(Math.abs(freqToMidi(s.freq) - s.midi) < 0.01);
   }
@@ -48,4 +48,14 @@ test('length ratios are clamped cleanly within configured bounds', () => {
   const tooLong = resolvePitch('C3', 2.0, 0.3333, 1.0);
   assert.equal(tooShort.lengthRatio, 0.3333);
   assert.equal(tooLong.lengthRatio, 1.0);
+});
+
+test('detectChord recognizes major, minor, and maj7 chords from played MIDI notes', async () => {
+  const { detectChord, STRING_TYPES, DEFAULT_ADD_SEQUENCE } = await import('../src/music.mjs');
+  assert.equal(detectChord([48, 52, 55])?.label, 'C major');
+  assert.equal(detectChord([57, 60, 64])?.label, 'A minor');
+  assert.equal(detectChord([48, 52, 55, 59])?.label, 'C maj7');
+  assert.equal(detectChord([48, 52]), null);
+  assert.equal(STRING_TYPES.length, 5);
+  assert.equal(new Set(DEFAULT_ADD_SEQUENCE).size, 6);
 });

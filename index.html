@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="Air Guitar v1 — interactive single-string instrument with touch, keyboard, and calibrated hand-gesture controls.">
+  <meta name="description" content="Air Guitar — build 1 to 6 virtual strings, choose Acoustic, Nylon, Electric, Bass, or Harp voices, and play with touch, keyboard, or hand gestures.">
   <title>Air Guitar</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -11,7 +11,7 @@
   <!-- Full-viewport interactive stage -->
   <div class="stage" id="stage">
     <video id="video" muted playsinline hidden></video>
-    <canvas id="stage-canvas" role="img" aria-label="Interactive adjustable guitar string"></canvas>
+    <canvas id="stage-canvas" role="img" aria-label="Interactive adjustable guitar strings"></canvas>
   </div>
 
   <!-- Minimal floating top HUD -->
@@ -19,11 +19,11 @@
     <div class="hud-brand">
       <h1>Air Guitar</h1>
       <div class="gesture-strip" id="gesture-strip" hidden aria-label="Gesture hints">
-        <span>☝ Pluck</span>
+        <span>☝ Strum</span>
         <span>👌 Slide bridge</span>
         <span id="dwell-hint-chip">◎ Hold 2s</span>
       </div>
-      <p id="feedback" class="hud-status" role="status">Tap Enable sound, then swipe the string!</p>
+      <p id="feedback" class="hud-status" role="status">Tap Enable sound, then swipe or add strings!</p>
     </div>
 
     <div class="hud-actions">
@@ -33,19 +33,21 @@
       </div>
       <button id="tablet-toggle" type="button" class="hud-btn" aria-pressed="false" hidden>Tablet / TV</button>
       <button id="sound-toggle" type="button" class="hud-btn sound-cta" aria-pressed="false">🔇 Enable sound</button>
-      <button id="reset-btn" type="button" class="hud-btn" title="Reset string (R)">Reset</button>
+      <button id="reset-btn" type="button" class="hud-btn" title="Reset to 1 string (R)">Reset</button>
       <button id="fullscreen-btn" type="button" class="hud-btn icon-only" title="Toggle fullscreen" aria-label="Toggle fullscreen">⛶</button>
     </div>
   </header>
 
-  <!-- Big TV-readable live note readout -->
-  <section class="note-hud" id="note-hud" aria-label="Current note readout">
+  <!-- Big TV-readable live note & chord readout -->
+  <section class="note-hud" id="note-hud" aria-label="Current note and chord readout">
     <div class="note-card" id="note-card">
       <div class="note-main">
         <span class="note-letter" id="note-letter">C3</span>
         <span class="note-flat" id="note-flat" hidden></span>
+        <span class="chord-badge" id="chord-badge" hidden>C major</span>
       </div>
       <div class="note-stats">
+        <span class="stat-pill type-pill" id="note-type">Acoustic</span>
         <span class="stat-pill" id="note-freq">130.8 Hz</span>
         <span class="stat-pill" id="note-length">100% length</span>
         <span class="stat-pill muted" id="note-cents">In tune</span>
@@ -57,7 +59,7 @@
         </div>
       </div>
     </div>
-    <p class="sound-hint" id="sound-hint" hidden>Sound is muted — tap <strong>Enable sound</strong> to hear the string.</p>
+    <p class="sound-hint" id="sound-hint" hidden>Sound is muted — tap <strong>Enable sound</strong> to hear the strings.</p>
   </section>
 
   <!-- Bottom-docked non-blocking hand calibration bar -->
@@ -84,7 +86,7 @@
     </div>
   </div>
 
-  <!-- Bottom floating controls dock (single-row, safe-area aware) -->
+  <!-- Bottom floating controls dock (multi-string builder + string voice type + tuning) -->
   <div class="bottom-controls" id="bottom-controls">
     <div class="gesture-toolbar" id="gesture-toolbar" hidden>
       <span class="profile-chip" id="profile-name">Standard hand</span>
@@ -97,15 +99,38 @@
       <button id="btn-stop-camera" type="button" class="chip-btn primary">Stop</button>
     </div>
 
-    <nav class="string-dock" id="string-dock" aria-label="Open string tuning and pluck control">
-      <span class="dock-label">Open string</span>
+    <!-- Row 1: String Type picker + Add/Remove Strings + Strum -->
+    <div class="dock-row type-dock" id="type-dock" aria-label="String voice type and string count">
+      <div class="type-group" role="group" aria-label="Choose string type">
+        <span class="dock-label">Type</span>
+        <button type="button" class="type-btn active" data-type="acoustic" aria-pressed="true">Acoustic</button>
+        <button type="button" class="type-btn" data-type="nylon" aria-pressed="false">Nylon</button>
+        <button type="button" class="type-btn" data-type="electric" aria-pressed="false">Electric</button>
+        <button type="button" class="type-btn" data-type="bass" aria-pressed="false">Bass</button>
+        <button type="button" class="type-btn" data-type="harp" aria-pressed="false">Harp</button>
+      </div>
+      <span class="dock-divider" aria-hidden="true"></span>
+      <div class="count-group" role="group" aria-label="Add or remove strings">
+        <button id="remove-string-btn" type="button" class="count-btn" aria-label="Remove selected string" disabled>−</button>
+        <span class="count-chip" id="string-count">1 / 6</span>
+        <button id="add-string-btn" type="button" class="count-btn add" aria-label="Add a string">+ String</button>
+      </div>
+      <span class="dock-divider" aria-hidden="true"></span>
+      <button id="pluck-btn" type="button" class="pluck-btn" title="Pluck or strum strings (Space)">Pluck ♪</button>
+    </div>
+
+    <!-- Row 2: Open pitch for the currently selected string -->
+    <nav class="dock-row string-dock" id="string-dock" aria-label="Open pitch for selected string">
+      <span class="dock-label" id="tune-label">Open pitch</span>
+      <button type="button" class="preset-btn" data-base="G2" aria-pressed="false">G2</button>
       <button type="button" class="preset-btn active" data-base="C3" aria-pressed="true">C3</button>
       <button type="button" class="preset-btn" data-base="E3" aria-pressed="false">E3</button>
       <button type="button" class="preset-btn" data-base="G3" aria-pressed="false">G3</button>
       <button type="button" class="preset-btn" data-base="A3" aria-pressed="false">A3</button>
+      <button type="button" class="preset-btn" data-base="B3" aria-pressed="false">B3</button>
       <button type="button" class="preset-btn" data-base="C4" aria-pressed="false">C4</button>
-      <span class="dock-divider" aria-hidden="true"></span>
-      <button id="pluck-btn" type="button" class="pluck-btn" title="Pluck string (Space)">Pluck ♪</button>
+      <button type="button" class="preset-btn" data-base="D4" aria-pressed="false">D4</button>
+      <button type="button" class="preset-btn" data-base="E4" aria-pressed="false">E4</button>
     </nav>
   </div>
 

@@ -7,11 +7,11 @@ import {
   loadSavedCalibration,
   saveCalibration,
 } from './calibration.mjs';
-import { isMobileDevice, loadHandLandmarker, recommendedVideoConstraints, cameraFrame } from './camera.mjs';
+import { cameraFrame, isMobileDevice, loadHandLandmarker, recommendedVideoConstraints } from './camera.mjs';
 import { AirStringController } from './gestures.mjs';
-import { BASE_STRINGS } from './music.mjs';
+import { BASE_STRINGS, STRING_TYPES, getStringType } from './music.mjs';
 import { StringStageRenderer } from './renderer.mjs';
-import { StringInstrument } from './strings.mjs';
+import { MultiStringRack } from './strings.mjs';
 
 const DWELL_STORAGE_KEY = 'air-guitar-dwell-ms-v1';
 
@@ -30,9 +30,17 @@ const resetBtn = document.getElementById('reset-btn');
 const fullscreenBtn = document.getElementById('fullscreen-btn');
 const pluckBtn = document.getElementById('pluck-btn');
 
+const addStringBtn = document.getElementById('add-string-btn');
+const removeStringBtn = document.getElementById('remove-string-btn');
+const stringCountEl = document.getElementById('string-count');
+const tuneLabelEl = document.getElementById('tune-label');
+const typeBtns = [...document.querySelectorAll('[data-type]')];
+
 const noteCardEl = document.getElementById('note-card');
 const noteLetterEl = document.getElementById('note-letter');
 const noteFlatEl = document.getElementById('note-flat');
+const chordBadgeEl = document.getElementById('chord-badge');
+const noteTypeEl = document.getElementById('note-type');
 const noteFreqEl = document.getElementById('note-freq');
 const noteLengthEl = document.getElementById('note-length');
 const noteCentsEl = document.getElementById('note-cents');
@@ -56,7 +64,7 @@ const calibrateBtn = document.getElementById('btn-calibrate');
 const stopCameraBtn = document.getElementById('btn-stop-camera');
 const presetBtns = [...document.querySelectorAll('[data-base]')];
 
-// Query params for easy sharing/testing: ?base=E3&tablet=1
+// Query params for sharing/testing: ?base=E3&strings=4&type=harp&tablet=1
 const params = new URLSearchParams(window.location.search);
 const mobileEnv = isMobileDevice();
 let tabletMode = params.get('tablet') === '1' || mobileEnv;
@@ -64,13 +72,13 @@ let tabletMode = params.get('tablet') === '1' || mobileEnv;
 // Core engines
 let activeProfile = loadSavedCalibration();
 let activeSettings = buildCalibratedSettings(activeProfile);
-const instrument = new StringInstrument(activeSettings);
+const rack = new MultiStringRack(activeSettings, { maxStrings: 6 });
 const renderer = new StringStageRenderer(canvasEl, { isMobile: mobileEnv });
 const airController = new AirStringController(activeSettings, { tabletMode });
 const calibrator = new HandCalibrator();
 
 // Runtime state
-let mode = 'touch'; // 'touch' | 'camera'
+let mode = 'touch';
 let cameraStream = null;
 let handLandmarker = null;
 let cameraLoading = false;
@@ -79,12 +87,14 @@ let lastDetectAt = 0;
 let lastVideoTime = -1;
 let lastHands = [];
 let lastCursor = null;
-let hoverBridge = false;
-let hoverString = false;
+let hoverBridgeId = null;
+let hoverStringId = null;
 let activeTouchDragIds = new Map(); // pointerId -> 'bridge' | 'pluck'
 let rafId = null;
 let lastFrameMs = performance.now();
 let pulseTimeout = null;
+let chordClearTimeout = null;
+let strumTimers = [];
 
 // Separate UI dwell state (Globe bug #9 learning: never share with string state!)
 let dwellMs = loadDwellMs();
@@ -140,9 +150,34 @@ function updateProfileUi() {
   profileNameEl.textContent = activeProfile?.label ?? CALIBRATION_PRESETS.default.label;
 }
 
-function updatePitchUi() {
-  const p = instrument.getPitch();
+function updateControlsUi() {
+  const count = rack.strings.length;
+  const sel = rack.getSelected();
+  const selIdx = rack.strings.indexOf(sel) + 1;
+
+  stringCountEl.textContent = `${count} / ${rack.maxStrings}`;
+  addStringBtn.disabled = count >= rack.maxStrings;
+  removeStringBtn.disabled = count <= 1;
+  pluckBtn.textContent = count > 1 ? 'Strum ♪' : 'Pluck ♪';
+  tuneLabelEl.textContent = count > 1 ? `String ${selIdx}` : 'Open pitch';
+
+  for (const btn of typeBtns) {
+    const active = btn.dataset.type === sel.stringType.id;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of presetBtns) {
+    const active = btn.dataset.base === sel.base.id;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+}
+
+function updatePitchUi(targetInst = rack.getSelected()) {
+  const p = targetInst.getPitch();
+  const type = targetInst.stringType;
   document.documentElement.style.setProperty('--note-hue', String(p.hue));
+  document.documentElement.style.setProperty('--type-color', type.tintHex);
   noteLetterEl.textContent = p.label;
   if (p.flatHint) {
     noteFlatEl.textContent = `/ ${p.flatHint}${p.octave}`;
@@ -150,45 +185,75 @@ function updatePitchUi() {
   } else {
     noteFlatEl.hidden = true;
   }
+  noteTypeEl.textContent = type.label;
   noteFreqEl.textContent = `${p.rawFreq.toFixed(1)} Hz`;
   noteLengthEl.textContent = `${Math.round(p.lengthRatio * 100)}% length`;
-  if (Math.abs(p.cents) <= 4) {
-    noteCentsEl.textContent = 'In tune';
-  } else {
-    noteCentsEl.textContent = `${p.cents > 0 ? '+' : ''}${p.cents}¢`;
-  }
-  for (const btn of presetBtns) {
-    const active = btn.dataset.base === instrument.base.id;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', String(active));
-  }
+  noteCentsEl.textContent = Math.abs(p.cents) <= 4 ? 'In tune' : `${p.cents > 0 ? '+' : ''}${p.cents}¢`;
+  updateControlsUi();
 }
 
-function showPluckFeedback(ev) {
+function showPluckFeedback(ev, { quietStatus = false } = {}) {
+  const inst = rack.strings.find((s) => s.id === ev.stringId) ?? rack.getSelected();
+  updatePitchUi(inst);
+
   const pct = Math.round(ev.velocity * 100);
   strengthFillEl.style.width = `${pct}%`;
   strengthLabelEl.textContent = ev.velocity >= 0.72 ? 'Loud pluck' : ev.velocity >= 0.42 ? 'Medium' : 'Soft pluck';
 
   noteCardEl.classList.remove('pulse');
-  // Force quick restart of visual pulse.
   void noteCardEl.offsetWidth;
   noteCardEl.classList.add('pulse');
   clearTimeout(pulseTimeout);
   pulseTimeout = setTimeout(() => noteCardEl.classList.remove('pulse'), 190);
 
+  const chord = rack.getRecentChord(ev.timestampMs);
+  if (chord) {
+    chordBadgeEl.textContent = chord.label;
+    chordBadgeEl.hidden = false;
+    clearTimeout(chordClearTimeout);
+    chordClearTimeout = setTimeout(() => { chordBadgeEl.hidden = true; }, 2200);
+  }
+
   if (stringAudio.enabled) {
     stringAudio.playPluck(ev);
     soundHintEl.hidden = true;
-    setStatus(`Played ${ev.label} (${ev.freq.toFixed(1)} Hz)`);
+    if (!quietStatus) {
+      setStatus(chord ? `Strummed ${chord.label} (${ev.stringTypeLabel})` : `Played ${ev.label} · ${ev.stringTypeLabel}`);
+    }
   } else {
     soundHintEl.hidden = false;
-    setStatus(`Plucked ${ev.label} — enable sound to hear it!`);
+    if (!quietStatus) {
+      setStatus(`Plucked ${ev.label} — enable sound to hear it!`);
+    }
   }
   requestRender();
 }
 
+function clearStrumTimers() {
+  for (const id of strumTimers) clearTimeout(id);
+  strumTimers = [];
+}
+
+function triggerStrumAll(velocity = 0.74) {
+  clearStrumTimers();
+  const strings = [...rack.strings];
+  strings.forEach((inst, idx) => {
+    const timer = setTimeout(() => {
+      const ev = inst.triggerPluck({
+        velocity: Math.max(0.45, velocity - idx * 0.03),
+        pickPos: 0.40 + (idx % 3) * 0.06,
+        direction: 1,
+        timestampMs: performance.now(),
+      });
+      rack.recordPluckForChord(ev);
+      showPluckFeedback(ev, { quietStatus: idx < strings.length - 1 });
+    }, idx * 34);
+    strumTimers.push(timer);
+  });
+}
+
 // ---------------------------------------------------------------------------
-// Canvas pointer / touch interaction (works alongside Camera mode as fallback)
+// Canvas pointer / touch interaction (select left badge, drag bridges, swipe strum)
 // ---------------------------------------------------------------------------
 function canvasNormPoint(event) {
   const rect = canvasEl.getBoundingClientRect();
@@ -198,13 +263,59 @@ function canvasNormPoint(event) {
   };
 }
 
-function updateCursorStyle(pt) {
+function findLeftBadgeHit(pt) {
+  const w = renderer.width;
+  const h = renderer.height;
+  const count = rack.strings.length;
+  const badgeW = count >= 5 ? 60 : 70;
+  const firstGeo = rack.strings[0].getGeometry();
+  const nutPx = firstGeo.nutX * w;
+  const px = pt.x * w;
+  const py = pt.y * h;
+  const badgeLeft = nutPx - 14 - badgeW;
+  const badgeRight = nutPx - 10;
+  if (px < badgeLeft || px > badgeRight) return null;
+
+  let best = null;
+  let bestDy = 24;
+  for (const inst of rack.strings) {
+    const dy = Math.abs(py - inst.getGeometry().y * h);
+    if (dy < bestDy) {
+      bestDy = dy;
+      best = inst;
+    }
+  }
+  return best;
+}
+
+function findDirectStringHit(pt) {
+  const lane = rack.getLaneSpacing();
+  const tol = Math.min(0.045, lane * 0.36);
+  let best = null;
+  let bestDy = tol;
+  for (const inst of rack.strings) {
+    const g = inst.getGeometry();
+    if (pt.x < g.nutX + 0.008 || pt.x > g.bridgeX - 0.016) continue;
+    const dy = Math.abs(pt.y - g.y);
+    if (dy < bestDy) {
+      bestDy = dy;
+      best = inst;
+    }
+  }
+  return best;
+}
+
+function updateHoverCursor(pt) {
   const aspect = renderer.width / Math.max(1, renderer.height);
-  hoverBridge = instrument.isOverBridge(pt, aspect);
-  const geo = instrument.getGeometry();
-  hoverString = !hoverBridge && pt.x >= geo.nutX && pt.x <= geo.bridgeX && Math.abs(pt.y - geo.y) <= 0.085;
-  canvasEl.classList.toggle('hover-bridge', hoverBridge && !instrument.draggingBridge);
-  canvasEl.classList.toggle('dragging-bridge', instrument.draggingBridge);
+  const badge = findLeftBadgeHit(pt);
+  const bridge = rack.findBridgeHit(pt, aspect);
+  const str = !bridge && !badge ? findDirectStringHit(pt) : null;
+
+  hoverBridgeId = bridge?.id ?? null;
+  hoverStringId = str?.id ?? null;
+  canvasEl.classList.toggle('hover-bridge', Boolean(bridge) && !rack.isDraggingAnyBridge());
+  canvasEl.classList.toggle('hover-badge', Boolean(badge));
+  canvasEl.classList.toggle('dragging-bridge', rack.isDraggingAnyBridge());
 }
 
 canvasEl.addEventListener('pointerdown', (event) => {
@@ -213,28 +324,44 @@ canvasEl.addEventListener('pointerdown', (event) => {
   const aspect = renderer.width / Math.max(1, renderer.height);
   canvasEl.setPointerCapture?.(event.pointerId);
 
-  if (instrument.isOverBridge(pt, aspect)) {
-    activeTouchDragIds.set(event.pointerId, 'bridge');
-    instrument.startBridgeDrag(`ptr-${event.pointerId}`, pt);
-    updatePitchUi();
-    setStatus('Slide left for higher pitch, right for lower.');
+  // 1. Clicking a left nut badge selects that string for editing (open pitch & type).
+  const badgeHit = findLeftBadgeHit(pt);
+  if (badgeHit) {
+    rack.selectString(badgeHit.id);
+    updatePitchUi(badgeHit);
+    setStatus(`Selected String ${rack.strings.indexOf(badgeHit) + 1} (${badgeHit.getPitch().label} · ${badgeHit.stringType.label}).`);
     requestRender();
     return;
   }
 
-  activeTouchDragIds.set(event.pointerId, 'pluck');
-  renderer.addTrailPoint(`ptr-${event.pointerId}`, pt.x, pt.y, performance.now());
+  // 2. Grabbing any movable bridge knob tunes that string.
+  const bridgeHit = rack.findBridgeHit(pt, aspect);
+  if (bridgeHit) {
+    rack.selectString(bridgeHit.id);
+    activeTouchDragIds.set(event.pointerId, 'bridge');
+    bridgeHit.startBridgeDrag(`ptr-${event.pointerId}`, pt);
+    updatePitchUi(bridgeHit);
+    setStatus(`Tuning String ${rack.strings.indexOf(bridgeHit) + 1} — slide left for higher pitch.`);
+    requestRender();
+    return;
+  }
 
-  // Convenience: clicking directly on the string body also plucks cleanly!
-  const geo = instrument.getGeometry();
-  const nearString = pt.x >= geo.nutX && pt.x <= geo.bridgeX && Math.abs(pt.y - geo.y) <= 0.05;
-  if (nearString) {
+  // 3. Otherwise start a swipe/pluck gesture.
+  activeTouchDragIds.set(event.pointerId, 'pluck');
+  const now = performance.now();
+  renderer.addTrailPoint(`ptr-${event.pointerId}`, pt.x, pt.y, now);
+
+  const direct = findDirectStringHit(pt);
+  if (direct) {
+    rack.selectString(direct.id);
+    const geo = direct.getGeometry();
     const pickPos = (pt.x - geo.nutX) / Math.max(1e-4, geo.activeSpan);
-    const ev = instrument.triggerPluck({ velocity: 0.72, pickPos, direction: 1, timestampMs: performance.now() });
+    const ev = direct.triggerPluck({ velocity: 0.72, pickPos, direction: 1, timestampMs: now });
+    rack.recordPluckForChord(ev);
     showPluckFeedback(ev);
-    instrument.updatePointer(`ptr-${event.pointerId}`, pt, performance.now(), { locked: true });
+    rack.updatePointer(`ptr-${event.pointerId}`, pt, now, { locked: true });
   } else {
-    instrument.updatePointer(`ptr-${event.pointerId}`, pt, performance.now());
+    rack.updatePointer(`ptr-${event.pointerId}`, pt, now);
   }
   requestRender();
 });
@@ -245,20 +372,23 @@ canvasEl.addEventListener('pointermove', (event) => {
   const now = performance.now();
 
   if (role === 'bridge') {
-    instrument.moveBridgeDrag(`ptr-${event.pointerId}`, pt);
-    updatePitchUi();
-    updateCursorStyle(pt);
+    const owner = rack.findActiveDragOwner(`ptr-${event.pointerId}`);
+    if (owner) {
+      owner.moveBridgeDrag(`ptr-${event.pointerId}`, pt);
+      updatePitchUi(owner);
+    }
+    updateHoverCursor(pt);
     requestRender();
     return;
   }
 
-  updateCursorStyle(pt);
+  updateHoverCursor(pt);
   if (role === 'pluck') {
     renderer.addTrailPoint(`ptr-${event.pointerId}`, pt.x, pt.y, now);
-    const ev = instrument.updatePointer(`ptr-${event.pointerId}`, pt, now, {
-      locked: calibrating,
-    });
-    if (ev) showPluckFeedback(ev);
+    const events = rack.updatePointer(`ptr-${event.pointerId}`, pt, now, { locked: calibrating });
+    for (const ev of events) {
+      showPluckFeedback(ev);
+    }
     requestRender();
   }
 });
@@ -266,12 +396,15 @@ canvasEl.addEventListener('pointermove', (event) => {
 function releasePointer(event) {
   const role = activeTouchDragIds.get(event.pointerId);
   if (role === 'bridge') {
-    const snapped = instrument.endBridgeDrag(`ptr-${event.pointerId}`, { snap: true });
-    updatePitchUi();
-    if (snapped) setStatus(`Tuned to ${snapped.label} (${snapped.freq.toFixed(1)} Hz)`);
+    const owner = rack.findActiveDragOwner(`ptr-${event.pointerId}`);
+    if (owner) {
+      const snapped = owner.endBridgeDrag(`ptr-${event.pointerId}`, { snap: true });
+      updatePitchUi(owner);
+      if (snapped) setStatus(`Tuned String ${rack.strings.indexOf(owner) + 1} to ${snapped.label} (${snapped.freq.toFixed(1)} Hz)`);
+    }
   }
   activeTouchDragIds.delete(event.pointerId);
-  instrument.dropPointer(`ptr-${event.pointerId}`);
+  rack.dropPointer(`ptr-${event.pointerId}`);
   canvasEl.classList.remove('dragging-bridge');
   requestRender();
 }
@@ -279,38 +412,74 @@ function releasePointer(event) {
 canvasEl.addEventListener('pointerup', releasePointer);
 canvasEl.addEventListener('pointercancel', releasePointer);
 canvasEl.addEventListener('pointerleave', () => {
-  hoverBridge = false;
-  hoverString = false;
-  canvasEl.classList.remove('hover-bridge');
+  hoverBridgeId = null;
+  hoverStringId = null;
+  canvasEl.classList.remove('hover-bridge', 'hover-badge');
   requestRender();
 });
 
 // ---------------------------------------------------------------------------
-// Buttons & keyboard accessibility
+// Dock & HUD buttons + keyboard shortcuts
 // ---------------------------------------------------------------------------
 soundToggleBtn.addEventListener('click', () => {
   const next = !stringAudio.enabled;
   stringAudio.setEnabled(next);
   updateSoundUi();
   if (next) {
-    const ev = instrument.triggerPluck({ velocity: 0.56, pickPos: 0.44 });
-    showPluckFeedback(ev);
+    triggerStrumAll(0.58);
   } else {
     setStatus('Sound muted.');
   }
 });
 
 pluckBtn.addEventListener('click', () => {
-  const ev = instrument.triggerPluck({ velocity: 0.78, pickPos: 0.42 });
-  showPluckFeedback(ev);
+  triggerStrumAll(0.76);
 });
 
+addStringBtn.addEventListener('click', () => {
+  const added = rack.addString({ stringType: rack.defaultType });
+  if (!added) return;
+  updatePitchUi(added);
+  setStatus(`Added String ${rack.strings.length}: ${added.getPitch().label} (${added.stringType.label}).`);
+  if (stringAudio.enabled) {
+    const ev = added.triggerPluck({ velocity: 0.68, pickPos: 0.45 });
+    rack.recordPluckForChord(ev);
+    showPluckFeedback(ev, { quietStatus: true });
+  }
+  requestRender();
+});
+
+removeStringBtn.addEventListener('click', () => {
+  if (rack.removeString()) {
+    updatePitchUi(rack.getSelected());
+    setStatus(`${rack.strings.length} string${rack.strings.length === 1 ? '' : 's'} active.`);
+    requestRender();
+  }
+});
+
+for (const btn of typeBtns) {
+  btn.addEventListener('click', () => {
+    const type = rack.setStringType(btn.dataset.type, { applyAll: false });
+    const sel = rack.getSelected();
+    updatePitchUi(sel);
+    setStatus(`String ${rack.strings.indexOf(sel) + 1} set to ${type.label} (${type.description}).`);
+    if (stringAudio.enabled) {
+      const ev = sel.triggerPluck({ velocity: 0.72, pickPos: 0.42 });
+      rack.recordPluckForChord(ev);
+      showPluckFeedback(ev, { quietStatus: true });
+    }
+    requestRender();
+  });
+}
+
 resetBtn.addEventListener('click', () => {
-  instrument.reset();
-  updatePitchUi();
+  clearStrumTimers();
+  rack.reset();
+  chordBadgeEl.hidden = true;
+  updatePitchUi(rack.getSelected());
   strengthFillEl.style.width = '0%';
   strengthLabelEl.textContent = 'Pluck to hear';
-  setStatus(`Reset to open ${instrument.base.fullLabel}.`);
+  setStatus('Reset to 1 open C3 Acoustic string.');
   requestRender();
 });
 
@@ -323,14 +492,15 @@ fullscreenBtn.addEventListener('click', async () => {
 
 for (const btn of presetBtns) {
   btn.addEventListener('click', () => {
-    const pitch = instrument.setBaseString(btn.dataset.base);
-    updatePitchUi();
+    const sel = rack.getSelected();
+    const pitch = sel.setBaseString(btn.dataset.base);
+    updatePitchUi(sel);
     if (stringAudio.enabled) {
-      const ev = instrument.triggerPluck({ velocity: 0.65, pickPos: 0.45 });
-      showPluckFeedback(ev);
-    } else {
-      setStatus(`Open string set to ${pitch.label}.`);
+      const ev = sel.triggerPluck({ velocity: 0.65, pickPos: 0.45 });
+      rack.recordPluckForChord(ev);
+      showPluckFeedback(ev, { quietStatus: true });
     }
+    setStatus(`String ${rack.strings.indexOf(sel) + 1} open pitch set to ${pitch.label}.`);
     requestRender();
   });
 }
@@ -365,7 +535,7 @@ function applyProfile(profile) {
   activeProfile = profile;
   saveCalibration(profile);
   activeSettings = buildCalibratedSettings(profile);
-  instrument.config = activeSettings;
+  rack.setConfig(activeSettings);
   airController.setConfig(activeSettings);
   updateProfileUi();
   closeCalibration(`Applied "${profile.label}" preset.`);
@@ -373,29 +543,35 @@ function applyProfile(profile) {
 
 window.addEventListener('keydown', (event) => {
   if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+  const sel = rack.getSelected();
   if (event.code === 'Space') {
     event.preventDefault();
-    const ev = instrument.triggerPluck({ velocity: 0.78, pickPos: 0.42 });
-    showPluckFeedback(ev);
+    triggerStrumAll(0.76);
+  } else if (event.key === '+' || event.key === '=') {
+    event.preventDefault();
+    addStringBtn.click();
+  } else if (event.key === '-' || event.key === '_') {
+    event.preventDefault();
+    removeStringBtn.click();
   } else if (event.key === 'ArrowLeft') {
     event.preventDefault();
-    const p = instrument.shiftSemitone(1);
-    updatePitchUi();
-    setStatus(`Shorter string → ${p.label} (${p.freq.toFixed(1)} Hz)`);
+    const p = sel.shiftSemitone(1);
+    updatePitchUi(sel);
+    setStatus(`String ${rack.strings.indexOf(sel) + 1} → ${p.label} (${p.freq.toFixed(1)} Hz)`);
     requestRender();
   } else if (event.key === 'ArrowRight') {
     event.preventDefault();
-    const p = instrument.shiftSemitone(-1);
-    updatePitchUi();
-    setStatus(`Longer string → ${p.label} (${p.freq.toFixed(1)} Hz)`);
+    const p = sel.shiftSemitone(-1);
+    updatePitchUi(sel);
+    setStatus(`String ${rack.strings.indexOf(sel) + 1} → ${p.label} (${p.freq.toFixed(1)} Hz)`);
     requestRender();
   } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
     event.preventDefault();
-    const idx = BASE_STRINGS.findIndex((s) => s.id === instrument.base.id);
+    const idx = BASE_STRINGS.findIndex((s) => s.id === sel.base.id);
     const nextIdx = Math.max(0, Math.min(BASE_STRINGS.length - 1, idx + (event.key === 'ArrowUp' ? 1 : -1)));
-    instrument.setBaseString(BASE_STRINGS[nextIdx].id);
-    updatePitchUi();
-    setStatus(`Open string: ${instrument.base.fullLabel}`);
+    sel.setBaseString(BASE_STRINGS[nextIdx].id);
+    updatePitchUi(sel);
+    setStatus(`Open pitch: ${sel.base.fullLabel}`);
     requestRender();
   } else if (event.key === 'm' || event.key === 'M') {
     soundToggleBtn.click();
@@ -444,7 +620,7 @@ async function startCameraMode() {
     airController.reset();
     lastVideoTime = -1;
     lastDetectAt = 0;
-    setStatus(activeProfile ? 'Camera ready! Sweep to pluck or pinch the bridge.' : 'Camera ready! Map hands or start playing.');
+    setStatus(activeProfile ? 'Camera ready! Sweep across strings to strum or pinch a bridge.' : 'Camera ready! Map hands or start playing.');
     requestRender();
   } catch (err) {
     stopCameraMode();
@@ -467,7 +643,7 @@ function stopCameraMode() {
   lastCursor = null;
   clearDwell();
   airController.reset();
-  instrument.prunePointers(new Set());
+  rack.prunePointers(new Set());
   calOverlayEl.hidden = true;
   calibrating = false;
 
@@ -478,7 +654,7 @@ function stopCameraMode() {
   gestureStripEl.hidden = true;
   gestureToolbarEl.hidden = true;
   tabletToggleBtn.hidden = !(mobileEnv || params.get('tablet') === '1');
-  setStatus('Touch mode ready — swipe the string or drag the bridge!');
+  setStatus('Touch mode ready — swipe strings, drag bridges, or add more!');
   requestRender();
 }
 
@@ -521,7 +697,7 @@ function clearDwell() {
 function findDwellButton(normX, normY) {
   const vx = normX * window.innerWidth;
   const vy = normY * window.innerHeight;
-  const pad = tabletMode ? 14 : 10;
+  const pad = tabletMode ? 12 : 8;
   const buttons = document.querySelectorAll('button:not(:disabled)');
   for (const btn of buttons) {
     if (btn.offsetParent === null) continue;
@@ -554,7 +730,6 @@ function updateUiDwell(cursor, nowMs) {
 
   if (target && target === dwellTarget) {
     if (dwellGraceAt > 0) {
-      // Returned within grace window — resume smoothly instead of resetting!
       dwellStartedAt = nowMs - dwellElapsedBeforePause;
       dwellGraceAt = 0;
     }
@@ -573,7 +748,6 @@ function updateUiDwell(cursor, nowMs) {
   }
 
   if (dwellTarget && !target) {
-    // Brief wobble off button: pause ring for 350ms grace window.
     if (dwellGraceAt === 0) {
       dwellGraceAt = nowMs;
       dwellElapsedBeforePause = Math.max(0, nowMs - dwellStartedAt);
@@ -594,7 +768,7 @@ function updateUiDwell(cursor, nowMs) {
 }
 
 // ---------------------------------------------------------------------------
-// Main render / animation loop (sleeps cleanly when idle in Touch mode!)
+// Main render / animation loop
 // ---------------------------------------------------------------------------
 function requestRender() {
   if (rafId !== null) return;
@@ -610,7 +784,7 @@ function tick(nowMs) {
   let dwellState = null;
 
   if (mode === 'camera' && handLandmarker && videoEl.readyState >= 2) {
-    const detectInterval = mobileEnv || tabletMode ? 50 : 25; // ~20Hz mobile, ~40Hz desktop
+    const detectInterval = mobileEnv || tabletMode ? 50 : 25;
     if (videoEl.currentTime !== lastVideoTime && nowMs - lastDetectAt >= detectInterval) {
       lastVideoTime = videoEl.currentTime;
       lastDetectAt = nowMs;
@@ -620,9 +794,7 @@ function tick(nowMs) {
       if (calibrating) {
         const cal = calibrator.update(frame);
         updateCalibrationUi(cal);
-        if (cal.step === 'done' && cal.profile) {
-          applyProfile(cal.profile);
-        }
+        if (cal.step === 'done' && cal.profile) applyProfile(cal.profile);
       } else {
         const tracked = airController.step(frame);
         lastHands = tracked.hands;
@@ -635,31 +807,33 @@ function tick(nowMs) {
           activeTipIds.add(tip.id);
           renderer.addTrailPoint(tip.id, tip.x, tip.y, nowMs);
 
-          // Handle pinch-and-drag on the movable bridge independently of UI dwell
+          const owner = rack.findActiveDragOwner(tip.id);
           if (tip.pinching && tip.pinchPoint && !dwellState.overUi) {
-            if (!instrument.draggingBridge && instrument.isOverBridge(tip.pinchPoint, aspect)) {
-              instrument.startBridgeDrag(tip.id, tip.pinchPoint);
-              updatePitchUi();
-            } else if (instrument.dragOwner === tip.id) {
-              instrument.moveBridgeDrag(tip.id, tip.pinchPoint);
-              updatePitchUi();
+            if (!owner) {
+              const hit = rack.findBridgeHit(tip.pinchPoint, aspect);
+              if (hit) {
+                rack.selectString(hit.id);
+                hit.startBridgeDrag(tip.id, tip.pinchPoint);
+                updatePitchUi(hit);
+              }
+            } else {
+              owner.moveBridgeDrag(tip.id, tip.pinchPoint);
+              updatePitchUi(owner);
             }
-          } else if (instrument.dragOwner === tip.id) {
-            const snapped = instrument.endBridgeDrag(tip.id, { snap: true });
-            updatePitchUi();
-            if (snapped) setStatus(`Tuned to ${snapped.label} (${snapped.freq.toFixed(1)} Hz)`);
+          } else if (owner) {
+            const snapped = owner.endBridgeDrag(tip.id, { snap: true });
+            updatePitchUi(owner);
+            if (snapped) setStatus(`Tuned String ${rack.strings.indexOf(owner) + 1} to ${snapped.label}`);
           }
 
-          // String pluck crossing (locked while hovering HUD buttons!)
-          const ev = instrument.updatePointer(tip.id, { x: tip.x, y: tip.y }, nowMs, {
-            locked: dwellState.overUi || instrument.dragOwner === tip.id,
+          const evs = rack.updatePointer(tip.id, { x: tip.x, y: tip.y }, nowMs, {
+            locked: dwellState.overUi || Boolean(rack.findActiveDragOwner(tip.id)),
           });
-          if (ev) showPluckFeedback(ev);
+          for (const ev of evs) showPluckFeedback(ev);
         }
 
-        // Preserve any active touch/mouse pointers while pruning lost hands
         for (const pid of activeTouchDragIds.keys()) activeTipIds.add(`ptr-${pid}`);
-        instrument.prunePointers(activeTipIds);
+        rack.prunePointers(activeTipIds);
         renderer.pruneTrails(activeTipIds, nowMs);
       }
     } else if (lastCursor) {
@@ -670,13 +844,13 @@ function tick(nowMs) {
     renderer.pruneTrails(activeIds, nowMs);
   }
 
-  const stillAnimating = instrument.stepAnimation(dt);
+  const stillAnimating = rack.stepAnimation(dt);
   renderer.render({
-    instrument,
+    rack,
     cameraActive: mode === 'camera',
     hands: lastHands,
-    hoverBridge,
-    hoverString,
+    hoverBridgeId,
+    hoverStringId,
     cursor: lastCursor,
     dwell: dwellState,
     nowMs,
@@ -687,33 +861,51 @@ function tick(nowMs) {
   }
 }
 
-// Initial boot
+// Initial boot + URL query params (?base=E3&strings=4&type=harp&tablet=1)
 const initialBase = params.get('base');
-if (initialBase && BASE_STRINGS.some((s) => s.id === initialBase)) {
-  instrument.setBaseString(initialBase);
+const initialType = params.get('type');
+const initialStrings = Math.max(1, Math.min(6, Number(params.get('strings')) || 1));
+
+function syncRackLayout() {
+  rack.layoutStrings({ compactHeight: window.innerHeight <= 460 });
 }
+
+if (initialBase && BASE_STRINGS.some((s) => s.id === initialBase)) {
+  rack.getSelected().setBaseString(initialBase);
+} else if (initialType === 'bass') {
+  rack.getSelected().setBaseString('G2');
+}
+if (initialType && STRING_TYPES.some((t) => t.id === initialType)) {
+  rack.setStringType(initialType);
+}
+for (let i = 1; i < initialStrings; i += 1) {
+  rack.addString({ stringType: rack.defaultType });
+}
+syncRackLayout();
+
 applyTabletMode(tabletMode);
 updateDwellUi();
 updateSoundUi();
 updateProfileUi();
-updatePitchUi();
+updatePitchUi(rack.getSelected());
 requestRender();
 
 window.addEventListener('resize', () => {
+  syncRackLayout();
   renderer.resize();
   requestRender();
 });
 
-// Expose lightweight read-only debug handle for local browser verification
 window.__airGuitar = {
   getState: () => ({
     mode,
     tabletMode,
     soundEnabled: stringAudio.enabled,
-    pitch: instrument.getPitch(),
-    baseId: instrument.base.id,
-    pluckCount: instrument.pluckCount,
-    geometry: instrument.getGeometry(),
+    stringCount: rack.strings.length,
+    selectedType: rack.getSelected().stringType.id,
+    pitch: rack.getSelected().getPitch(),
+    strings: rack.strings.map((s) => ({ id: s.id, type: s.stringType.id, note: s.getPitch().label })),
+    totalPlucks: rack.getTotalPluckCount(),
     dwellMs,
   }),
 };

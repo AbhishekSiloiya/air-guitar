@@ -88,3 +88,48 @@ test('vibration energy and ripples decay cleanly to rest', () => {
   assert.equal(inst.vibration.energy, 0);
   assert.equal(inst.ripples.length, 0);
 });
+
+test('MultiStringRack adds up to 6 mixed-type strings, removes down to 1, and strums cleanly', async () => {
+  const { MultiStringRack } = await import('../src/strings.mjs');
+  const rack = new MultiStringRack();
+  assert.equal(rack.strings.length, 1);
+
+  rack.addString({ stringType: 'nylon' });
+  rack.addString({ stringType: 'electric' });
+  rack.addString({ stringType: 'harp' });
+  assert.equal(rack.strings.length, 4);
+  assert.deepEqual(rack.strings.map((s) => s.stringType.id), ['acoustic', 'nylon', 'electric', 'harp']);
+
+  // Single continuous downward sweep across all 4 strings triggers 4 distinct plucks.
+  let t = 0;
+  const plucks = [];
+  for (let y = 0.28; y <= 0.82; y += 0.03) {
+    plucks.push(...rack.updatePointer('strum', { x: 0.45, y }, (t += 30)));
+  }
+  assert.equal(plucks.length, 4, `Expected 4 strummed plucks, got ${plucks.length}`);
+  assert.equal(rack.getRecentChord(t)?.label, 'C maj7');
+
+  // Cannot exceed 6 strings
+  rack.addString({ stringType: 'bass' });
+  rack.addString({ stringType: 'acoustic' });
+  assert.equal(rack.addString({ stringType: 'harp' }), null);
+  assert.equal(rack.strings.length, 6);
+
+  // Removing works down to 1 string minimum
+  while (rack.removeString()) { /* remove all extras */ }
+  assert.equal(rack.strings.length, 1);
+  assert.equal(rack.removeString(), false);
+});
+
+test('MultiStringRack lets users change string type independently without mutating other strings', async () => {
+  const { MultiStringRack } = await import('../src/strings.mjs');
+  const rack = new MultiStringRack();
+  const s1 = rack.strings[0];
+  const s2 = rack.addString({ stringType: 'acoustic' });
+  rack.selectString(s2.id);
+  rack.setStringType('electric');
+
+  assert.equal(s1.stringType.id, 'acoustic');
+  assert.equal(s2.stringType.id, 'electric');
+  assert.equal(rack.defaultType, 'electric');
+});

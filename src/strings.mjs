@@ -1,5 +1,5 @@
 import { settings as defaultSettings } from '../config.mjs';
-import { getBaseString, resolvePitch } from './music.mjs';
+import { DEFAULT_ADD_SEQUENCE, detectChord, getBaseString, getStringType, resolvePitch } from './music.mjs';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -8,15 +8,17 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
  * Pure JS (no DOM/Audio dependencies) so it can be unit tested thoroughly in Node.
  */
 export class StringInstrument {
-  constructor(config = defaultSettings) {
+  constructor(config = defaultSettings, { id = 's1', y = null, baseId = null, stringType = 'acoustic' } = {}) {
     this.config = config;
-    this.base = getBaseString(config.defaultBaseId ?? 'C3');
-    this.lengthRatio = config.defaultLengthRatio ?? 1.0;
+    this.id = id;
+    this.overrideY = y;
+    this.stringType = getStringType(stringType);
+    this.initialBaseId = baseId ?? config.defaultBaseId ?? 'C3';
     this.reset();
   }
 
   reset() {
-    this.base = getBaseString(this.config.defaultBaseId ?? 'C3');
+    this.base = getBaseString(this.initialBaseId);
     this.lengthRatio = this.config.defaultLengthRatio ?? 1.0;
     this.pointers = new Map(); // id -> { x, y, timestampMs, armed, lastPluckAt }
     this.dragOwner = null;
@@ -36,15 +38,25 @@ export class StringInstrument {
     this.pluckCount = 0;
   }
 
+  setY(nextY) {
+    this.overrideY = nextY;
+  }
+
+  setStringType(typeId) {
+    this.stringType = getStringType(typeId);
+    return this.stringType;
+  }
+
   getGeometry() {
     const { stringLeftX, stringRightMaxX, stringY } = this.config;
+    const y = this.overrideY ?? stringY;
     const maxSpan = stringRightMaxX - stringLeftX;
     const bridgeX = stringLeftX + maxSpan * this.lengthRatio;
     return {
       nutX: stringLeftX,
       maxX: stringRightMaxX,
       bridgeX,
-      y: stringY,
+      y,
       activeSpan: bridgeX - stringLeftX,
       maxSpan,
     };
@@ -80,7 +92,6 @@ export class StringInstrument {
     return this.getPitch();
   }
 
-  /** Set string length from a normalized viewport X coordinate on the rail. */
   setBridgeFromX(normX, { snap = false } = {}) {
     const { nutX, maxSpan } = this.getGeometry();
     return this.setLengthRatio((normX - nutX) / maxSpan, { snap });
@@ -94,17 +105,17 @@ export class StringInstrument {
     return this.setLengthRatio(rawRatio, { snap: true });
   }
 
-  isOverBridge(point, aspect = 16 / 9) {
+  isOverBridge(point, aspect = 16 / 9, radiusScale = 1.0) {
     const { bridgeX, y } = this.getGeometry();
     const dx = Math.abs(point.x - bridgeX) * aspect;
     const dy = Math.abs(point.y - y);
-    return dx <= this.config.bridgeGrabRadiusX * aspect && dy <= this.config.bridgeGrabRadiusY;
+    return dx <= this.config.bridgeGrabRadiusX * aspect * radiusScale &&
+      dy <= this.config.bridgeGrabRadiusY * radiusScale;
   }
 
   startBridgeDrag(pointerId, point) {
     this.dragOwner = pointerId;
     this.draggingBridge = true;
-    // Prevent the dragging finger from accidentally plucking while releasing.
     this.pointers.set(pointerId, {
       x: point.x,
       y: point.y,
@@ -130,9 +141,6 @@ export class StringInstrument {
     return snapped;
   }
 
-  /**
-   * Manually trigger a pluck (button click, keyboard Space, or air dwell).
-   */
   triggerPluck({ velocity = 0.78, pickPos = 0.45, direction = 1, timestampMs = performance.now() } = {}) {
     const pitch = this.getPitch();
     const v = clamp(velocity, 0.18, 1.0);
@@ -159,11 +167,15 @@ export class StringInstrument {
       maxAge: 0.55 + v * 0.3,
       velocity: v,
       hue: pitch.hue,
+      stringType: this.stringType.id,
     });
     if (this.ripples.length > 10) this.ripples.shift();
 
     return {
       ...pitch,
+      stringId: this.id,
+      stringType: this.stringType.id,
+      stringTypeLabel: this.stringType.label,
       velocity: v,
       pickPos: pos,
       direction: direction >= 0 ? 1 : -1,
@@ -173,13 +185,10 @@ export class StringInstrument {
     };
   }
 
-  /**
-   * Feed a moving pointer or fingertip sample in normalized viewport space.
-   * Returns a pluck event object if the segment cleanly crossed the active string.
-   */
-  updatePointer(pointerId, point, timestampMs, { locked = false } = {}) {
+  updatePointer(pointerId, point, timestampMs, { locked = false, rearmDistance = null } = {}) {
     const prev = this.pointers.get(pointerId);
     const geo = this.getGeometry();
+    const effectiveRearm = rearmDistance ?? this.config.rearmDistance;
 
     if (locked || (this.draggingBridge && this.dragOwner === pointerId)) {
       this.pointers.set(pointerId, {
@@ -193,7 +202,7 @@ export class StringInstrument {
     }
 
     if (!prev) {
-      const armed = Math.abs(point.y - geo.y) >= this.config.rearmDistance * 0.55;
+      const armed = Math.abs(point.y - geo.y) >= effectiveRearm * 0.55;
       this.pointers.set(pointerId, {
         x: point.x,
         y: point.y,
@@ -214,7 +223,6 @@ export class StringInstrument {
     let pluckEvent = null;
     const crossed = (prevOffset < 0 && currOffset >= 0) || (prevOffset > 0 && currOffset <= 0);
     const cooldownReady = timestampMs - lastPluckAt >= this.config.pluckCooldownMs;
-
     const stepDist = Math.hypot(point.x - prev.x, point.y - prev.y);
     const maxStepDist = this.config.maxPointerStepDist ?? 0.24;
 
@@ -242,7 +250,7 @@ export class StringInstrument {
     }
 
     // Re-arm only AFTER crossing evaluation, once the pointer clearly leaves the string band.
-    if (!pluckEvent && !armed && Math.abs(currOffset) >= this.config.rearmDistance) {
+    if (!pluckEvent && !armed && Math.abs(currOffset) >= effectiveRearm) {
       armed = true;
     }
 
@@ -256,7 +264,6 @@ export class StringInstrument {
     return pluckEvent;
   }
 
-  /** Remove stale pointer tracking (e.g., hand left frame or finger lifted). */
   dropPointer(pointerId) {
     if (this.dragOwner === pointerId) {
       this.endBridgeDrag(pointerId, { snap: true });
@@ -270,12 +277,17 @@ export class StringInstrument {
     }
   }
 
-  /** Advance visual vibration & ripple animations by `dt` seconds. Returns true if active. */
   stepAnimation(dt) {
     const safeDt = clamp(dt, 0, 0.05);
+    const decayRate = this.config.waveDecayRate * (
+      this.stringType.id === 'harp' ? 0.62
+        : this.stringType.id === 'electric' ? 0.72
+          : this.stringType.id === 'nylon' ? 1.15
+            : 1.0
+    );
+
     if (this.vibration.energy > 0.002) {
-      this.vibration.energy *= Math.exp(-this.config.waveDecayRate * safeDt);
-      // Scale visual wave speed gracefully so it feels alive without aliasing at 60Hz.
+      this.vibration.energy *= Math.exp(-decayRate * safeDt);
       const visualOmega = 36 + Math.min(40, (this.vibration.freq - 110) * 0.08);
       this.vibration.phase += visualOmega * safeDt;
       if (this.vibration.energy <= 0.002) this.vibration.energy = 0;
@@ -293,5 +305,202 @@ export class StringInstrument {
 
   isAnimating() {
     return this.vibration.energy > 0.002 || this.ripples.length > 0;
+  }
+}
+
+/**
+ * Multi-string instrument rack (1 to 6 independently tunable strings, each
+ * with its own chosen string type: acoustic, nylon, electric, bass, harp).
+ */
+export class MultiStringRack {
+  constructor(config = defaultSettings, { maxStrings = 6 } = {}) {
+    this.config = config;
+    this.maxStrings = maxStrings;
+    this.nextSeq = 1;
+    this.strings = [];
+    this.selectedId = null;
+    this.defaultType = 'acoustic';
+    this.recentPlucks = []; // [{ midi, timestampMs }] for live chord detection
+    this.reset();
+  }
+
+  setConfig(nextConfig) {
+    this.config = nextConfig;
+    for (const s of this.strings) s.config = nextConfig;
+  }
+
+  reset() {
+    this.nextSeq = 1;
+    this.strings = [];
+    this.recentPlucks = [];
+    this.defaultType = 'acoustic';
+    const first = new StringInstrument(this.config, {
+      id: `s${this.nextSeq++}`,
+      baseId: this.config.defaultBaseId ?? 'C3',
+      stringType: 'acoustic',
+    });
+    this.strings.push(first);
+    this.selectedId = first.id;
+    this.layoutStrings();
+  }
+
+  /** Evenly distribute 1..6 strings inside the comfortable TV/camera reach band. */
+  layoutStrings({ compactHeight = false } = {}) {
+    this.compactHeight = Boolean(compactHeight);
+    const n = this.strings.length;
+    if (n === 1) {
+      this.strings[0].setY(compactHeight ? 0.49 : this.config.stringY);
+      return;
+    }
+    if (compactHeight) {
+      const topY = n === 2 ? 0.38 : n === 3 ? 0.35 : n === 4 ? 0.33 : 0.31;
+      const bottomY = n === 2 ? 0.56 : n === 3 ? 0.60 : n === 4 ? 0.63 : 0.66;
+      const step = (bottomY - topY) / (n - 1);
+      for (let i = 0; i < n; i += 1) this.strings[i].setY(topY + i * step);
+      return;
+    }
+    const topY = n === 2 ? 0.45 : n === 3 ? 0.41 : n === 4 ? 0.39 : n === 5 ? 0.36 : 0.35;
+    const bottomY = n === 2 ? 0.62 : n === 3 ? 0.67 : n === 4 ? 0.71 : n === 5 ? 0.73 : 0.75;
+    const step = (bottomY - topY) / (n - 1);
+    for (let i = 0; i < n; i += 1) {
+      this.strings[i].setY(topY + i * step);
+    }
+  }
+
+  getLaneSpacing() {
+    if (this.strings.length <= 1) return 0.25;
+    return Math.abs(this.strings[1].getGeometry().y - this.strings[0].getGeometry().y);
+  }
+
+  getSelected() {
+    return this.strings.find((s) => s.id === this.selectedId) ?? this.strings[0];
+  }
+
+  selectString(id) {
+    if (this.strings.some((s) => s.id === id)) {
+      this.selectedId = id;
+    }
+    return this.getSelected();
+  }
+
+  addString({ stringType = this.defaultType, baseId = null } = {}) {
+    if (this.strings.length >= this.maxStrings) return null;
+    const typeObj = getStringType(stringType);
+    // Pick a harmonious next pitch automatically if caller didn't force one.
+    const usedBases = new Set(this.strings.map((s) => s.base.id));
+    let chosenBase = baseId;
+    if (!chosenBase) {
+      if (typeObj.id === 'bass' && !usedBases.has('G2')) {
+        chosenBase = 'G2';
+      } else {
+        chosenBase = DEFAULT_ADD_SEQUENCE.find((id) => !usedBases.has(id))
+          ?? DEFAULT_ADD_SEQUENCE[this.strings.length % DEFAULT_ADD_SEQUENCE.length];
+      }
+    }
+    const inst = new StringInstrument(this.config, {
+      id: `s${this.nextSeq++}`,
+      baseId: chosenBase,
+      stringType: typeObj.id,
+    });
+    this.strings.push(inst);
+    this.selectedId = inst.id;
+    this.layoutStrings({ compactHeight: this.compactHeight });
+    return inst;
+  }
+
+  removeString(id = null) {
+    if (this.strings.length <= 1) return false;
+    const targetId = id ?? this.selectedId ?? this.strings[this.strings.length - 1].id;
+    const idx = this.strings.findIndex((s) => s.id === targetId);
+    if (idx === -1) return false;
+    this.strings.splice(idx, 1);
+    if (this.selectedId === targetId) {
+      this.selectedId = this.strings[Math.max(0, idx - 1)].id;
+    }
+    this.layoutStrings({ compactHeight: this.compactHeight });
+    return true;
+  }
+
+  setStringType(typeId, { applyAll = false } = {}) {
+    const typeObj = getStringType(typeId);
+    this.defaultType = typeObj.id;
+    if (applyAll) {
+      for (const s of this.strings) s.setStringType(typeObj.id);
+    } else {
+      this.getSelected().setStringType(typeObj.id);
+    }
+    return typeObj;
+  }
+
+  findBridgeHit(point, aspect = 16 / 9) {
+    const radiusScale = this.strings.length >= 4 ? 0.62 : this.strings.length >= 2 ? 0.8 : 1.0;
+    let best = null;
+    let bestDist = Infinity;
+    for (const s of this.strings) {
+      if (!s.isOverBridge(point, aspect, radiusScale)) continue;
+      const g = s.getGeometry();
+      const d = Math.hypot((point.x - g.bridgeX) * aspect, point.y - g.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  findActiveDragOwner(pointerId) {
+    return this.strings.find((s) => s.dragOwner === pointerId) ?? null;
+  }
+
+  isDraggingAnyBridge() {
+    return this.strings.some((s) => s.draggingBridge);
+  }
+
+  updatePointer(pointerId, point, timestampMs, { locked = false } = {}) {
+    const rearm = Math.min(this.config.rearmDistance, this.getLaneSpacing() * 0.42);
+    const events = [];
+    for (const s of this.strings) {
+      const ev = s.updatePointer(pointerId, point, timestampMs, { locked, rearmDistance: rearm });
+      if (ev) {
+        this.recordPluckForChord(ev);
+        events.push(ev);
+      }
+    }
+    return events;
+  }
+
+  recordPluckForChord(ev) {
+    const now = ev.timestampMs ?? performance.now();
+    this.recentPlucks.push({ midi: ev.midi, timestampMs: now });
+    this.recentPlucks = this.recentPlucks.filter((p) => now - p.timestampMs <= 750);
+  }
+
+  getRecentChord(nowMs = performance.now()) {
+    const fresh = this.recentPlucks.filter((p) => nowMs - p.timestampMs <= 750);
+    return detectChord(fresh.map((p) => p.midi));
+  }
+
+  dropPointer(pointerId) {
+    for (const s of this.strings) s.dropPointer(pointerId);
+  }
+
+  prunePointers(activeIds) {
+    for (const s of this.strings) s.prunePointers(activeIds);
+  }
+
+  stepAnimation(dt) {
+    let active = false;
+    for (const s of this.strings) {
+      if (s.stepAnimation(dt)) active = true;
+    }
+    return active;
+  }
+
+  isAnimating() {
+    return this.strings.some((s) => s.isAnimating());
+  }
+
+  getTotalPluckCount() {
+    return this.strings.reduce((sum, s) => sum + s.pluckCount, 0);
   }
 }

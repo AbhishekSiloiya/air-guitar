@@ -31,7 +31,7 @@ test('mobile detection handles iPadOS desktop UA and chooses 640x480 camera cons
   };
   assert.equal(isMobileDevice(fakeIpad), true);
   assert.equal(recommendedVideoConstraints(true).width.max, 640);
-  assert.equal(recommendedVideoConstraints(false).width.ideal, 1280);
+  assert.equal(recommendedVideoConstraints(false).width.ideal, 640);
 });
 
 test('calibration wizard completes open -> pinch -> span and child preset loosens pinch threshold', () => {

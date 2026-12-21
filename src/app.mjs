@@ -87,7 +87,9 @@ let handLandmarker = null;
 let cameraLoading = false;
 let calibrating = false;
 let lastDetectAt = 0;
+let lastDetectTs = 0;
 let lastVideoTime = -1;
+let detectBusy = false;
 let lastHands = [];
 let lastPluckTips = [];
 let lastCursor = null;
@@ -275,7 +277,7 @@ function updateControlsUi() {
   syncStringRailControls();
 }
 
-function updatePitchUi(targetInst = rack.getSelected()) {
+function updatePitchUi(targetInst = rack.getSelected(), { syncRail = true } = {}) {
   const p = targetInst.getPitch();
   const type = targetInst.stringType;
   document.documentElement.style.setProperty('--note-hue', String(p.hue));
@@ -291,20 +293,20 @@ function updatePitchUi(targetInst = rack.getSelected()) {
   noteFreqEl.textContent = `${p.rawFreq.toFixed(1)} Hz`;
   noteLengthEl.textContent = `${Math.round(p.lengthRatio * 100)}% length`;
   noteCentsEl.textContent = Math.abs(p.cents) <= 4 ? 'In tune' : `${p.cents > 0 ? '+' : ''}${p.cents}¢`;
-  updateControlsUi();
+  if (syncRail) updateControlsUi();
 }
 
 function showPluckFeedback(ev, { quietStatus = false } = {}) {
   const inst = rack.strings.find((s) => s.id === ev.stringId) ?? rack.getSelected();
-  updatePitchUi(inst);
+  // Avoid unnecessary DOM layout invalidation on rapid plucks when strings haven't moved.
+  updatePitchUi(inst, { syncRail: false });
 
   const pct = Math.round(ev.velocity * 100);
   strengthFillEl.style.width = `${pct}%`;
   strengthLabelEl.textContent = ev.velocity >= 0.72 ? 'Loud pluck' : ev.velocity >= 0.42 ? 'Medium' : 'Soft pluck';
 
   noteCardEl.classList.remove('pulse');
-  void noteCardEl.offsetWidth;
-  noteCardEl.classList.add('pulse');
+  requestAnimationFrame(() => noteCardEl.classList.add('pulse'));
   clearTimeout(pulseTimeout);
   pulseTimeout = setTimeout(() => noteCardEl.classList.remove('pulse'), 190);
 
@@ -738,6 +740,7 @@ async function startCameraMode() {
     }
 
     mode = 'camera';
+    document.body.classList.add('camera-active');
     modeTouchBtn.classList.remove('active');
     modeTouchBtn.setAttribute('aria-pressed', 'false');
     modeCameraBtn.classList.add('active');
@@ -748,6 +751,9 @@ async function startCameraMode() {
     airController.reset();
     lastVideoTime = -1;
     lastDetectAt = 0;
+    lastDetectTs = 0;
+    detectBusy = false;
+    invalidateDwellRects();
     setStatus(activeProfile ? 'Camera ready! Sweep across strings to strum or pinch a bridge.' : 'Camera ready! Map hands or start playing.');
     requestRender();
   } catch (err) {
@@ -767,10 +773,13 @@ function stopCameraMode() {
   videoEl.srcObject = null;
   videoEl.hidden = true;
   mode = 'touch';
+  document.body.classList.remove('camera-active');
   lastHands = [];
   lastPluckTips = [];
   lastCursor = null;
   boardDragState = null;
+  detectBusy = false;
+  invalidateDwellRects();
   clearDwell();
   airController.reset();
   rack.prunePointers(new Set());
@@ -922,107 +931,129 @@ function tick(nowMs) {
   lastFrameMs = nowMs;
 
   let dwellState = null;
+  let stillAnimating = false;
 
-  if (mode === 'camera' && handLandmarker && videoEl.readyState >= 2) {
-    // Zero artificial throttle on desktop; light 20ms guard on mobile only.
-    const detectInterval = mobileEnv ? 20 : 0;
-    if (videoEl.currentTime !== lastVideoTime && nowMs - lastDetectAt >= detectInterval) {
-      lastVideoTime = videoEl.currentTime;
-      lastDetectAt = nowMs;
-      const result = handLandmarker.detectForVideo(videoEl, nowMs);
-      const frame = cameraFrame(result, videoEl.videoWidth || 640, videoEl.videoHeight || 480, nowMs);
+  try {
+    if (mode === 'camera' && handLandmarker && videoEl.readyState >= 2 && !detectBusy) {
+      // Sane cap prevents GPU queue saturation on macOS Chrome while staying super responsive.
+      const detectInterval = mobileEnv ? 33 : 20;
+      if (videoEl.currentTime !== lastVideoTime && nowMs - lastDetectAt >= detectInterval) {
+        lastVideoTime = videoEl.currentTime;
+        lastDetectAt = nowMs;
+        // MediaPipe requires strictly monotonically increasing integer timestamps.
+        const detectTs = Math.max(lastDetectTs + 1, Math.round(nowMs));
+        lastDetectTs = detectTs;
 
-      if (calibrating) {
-        const cal = calibrator.update(frame);
-        updateCalibrationUi(cal);
-        if (cal.step === 'done' && cal.profile) applyProfile(cal.profile);
-      } else {
-        const tracked = airController.step(frame);
-        lastHands = tracked.hands;
-        lastPluckTips = tracked.pluckTips;
-        lastCursor = tracked.cursor;
-        dwellState = updateUiDwell(lastCursor, nowMs);
-        const aspect = renderer.width / Math.max(1, renderer.height);
-
-        const activeTipIds = new Set();
-        for (const tip of tracked.pluckTips) {
-          activeTipIds.add(tip.id);
-          const handColor = tip.handId === 'left' ? '#7ef7d4' : '#ffbd73';
-          renderer.addTrailPoint(tip.id, tip.x, tip.y, nowMs, handColor);
-
-          // Allow pinching the top-center handle pill to move the entire fretboard vertically
-          if (tip.pinching && tip.pinchPoint && !dwellState.overUi) {
-            if (boardDragState?.pointerId === tip.id) {
-              rack.setVerticalOffset(boardDragState.startOffset + (tip.pinchPoint.y - boardDragState.startY));
-              updateControlsUi();
-              syncStringRailControls();
-            } else if (!boardDragState && tip.finger === 'index' && isOverMoveHandle(tip.pinchPoint, 18)) {
-              boardDragState = { pointerId: tip.id, startY: tip.pinchPoint.y, startOffset: rack.verticalOffset };
-              setStatus('Sliding frets vertically — release to lock.');
-            }
-          } else if (boardDragState?.pointerId === tip.id) {
-            boardDragState = null;
-            setStatus('Fret position locked.');
-          }
-
-          const owner = rack.findActiveDragOwner(tip.id);
-          if (tip.pinching && tip.pinchPoint && !dwellState.overUi && boardDragState?.pointerId !== tip.id) {
-            if (!owner) {
-              const hit = rack.findBridgeHit(tip.pinchPoint, aspect);
-              if (hit) {
-                rack.selectString(hit.id);
-                hit.startBridgeDrag(tip.id, tip.pinchPoint);
-                updatePitchUi(hit);
-              }
-            } else {
-              owner.moveBridgeDrag(tip.id, tip.pinchPoint);
-              updatePitchUi(owner);
-            }
-          } else if (owner) {
-            const snapped = owner.endBridgeDrag(tip.id, { snap: true });
-            updatePitchUi(owner);
-            if (snapped) setStatus(`Tuned String ${rack.strings.indexOf(owner) + 1} to ${snapped.label}`);
-          }
-
-          const lockedForTip = dwellState.overUi ||
-            Boolean(rack.findActiveDragOwner(tip.id)) ||
-            boardDragState?.pointerId === tip.id;
-          const evs = rack.updatePointer(tip.id, { x: tip.x, y: tip.y }, nowMs, {
-            locked: lockedForTip,
-            handKey: tip.handId,
-          });
-          for (const ev of evs) showPluckFeedback(ev);
+        detectBusy = true;
+        let result = null;
+        try {
+          result = handLandmarker.detectForVideo(videoEl, detectTs);
+        } catch (err) {
+          console.warn('Hand tracking frame skipped:', err);
+        } finally {
+          detectBusy = false;
         }
 
-        for (const pid of activeTouchDragIds.keys()) activeTipIds.add(`ptr-${pid}`);
-        rack.prunePointers(activeTipIds);
-        renderer.pruneTrails(activeTipIds, nowMs);
+        if (result) {
+          const frame = cameraFrame(result, videoEl.videoWidth || 640, videoEl.videoHeight || 480, detectTs);
+
+          if (calibrating) {
+            const cal = calibrator.update(frame);
+            updateCalibrationUi(cal);
+            if (cal.step === 'done' && cal.profile) applyProfile(cal.profile);
+          } else {
+            const tracked = airController.step(frame);
+            lastHands = tracked.hands;
+            lastPluckTips = tracked.pluckTips;
+            lastCursor = tracked.cursor;
+            dwellState = updateUiDwell(lastCursor, nowMs);
+            const aspect = renderer.width / Math.max(1, renderer.height);
+
+            const activeTipIds = new Set();
+            for (const tip of tracked.pluckTips) {
+              activeTipIds.add(tip.id);
+              const handColor = tip.handId === 'left' ? '#7ef7d4' : '#ffbd73';
+              renderer.addTrailPoint(tip.id, tip.x, tip.y, nowMs, handColor);
+
+              // Allow pinching the top-center handle pill to move the entire fretboard vertically
+              if (tip.pinching && tip.pinchPoint && !dwellState.overUi) {
+                if (boardDragState?.pointerId === tip.id) {
+                  rack.setVerticalOffset(boardDragState.startOffset + (tip.pinchPoint.y - boardDragState.startY));
+                  updateControlsUi();
+                  syncStringRailControls();
+                } else if (!boardDragState && tip.finger === 'index' && isOverMoveHandle(tip.pinchPoint, 18)) {
+                  boardDragState = { pointerId: tip.id, startY: tip.pinchPoint.y, startOffset: rack.verticalOffset };
+                  setStatus('Sliding frets vertically — release to lock.');
+                }
+              } else if (boardDragState?.pointerId === tip.id) {
+                boardDragState = null;
+                setStatus('Fret position locked.');
+              }
+
+              const owner = rack.findActiveDragOwner(tip.id);
+              if (tip.pinching && tip.pinchPoint && !dwellState.overUi && boardDragState?.pointerId !== tip.id) {
+                if (!owner) {
+                  const hit = rack.findBridgeHit(tip.pinchPoint, aspect);
+                  if (hit) {
+                    rack.selectString(hit.id);
+                    hit.startBridgeDrag(tip.id, tip.pinchPoint);
+                    updatePitchUi(hit);
+                  }
+                } else {
+                  owner.moveBridgeDrag(tip.id, tip.pinchPoint);
+                  updatePitchUi(owner);
+                }
+              } else if (owner) {
+                const snapped = owner.endBridgeDrag(tip.id, { snap: true });
+                updatePitchUi(owner);
+                if (snapped) setStatus(`Tuned String ${rack.strings.indexOf(owner) + 1} to ${snapped.label}`);
+              }
+
+              const lockedForTip = dwellState.overUi ||
+                Boolean(rack.findActiveDragOwner(tip.id)) ||
+                boardDragState?.pointerId === tip.id;
+              const evs = rack.updatePointer(tip.id, { x: tip.x, y: tip.y }, nowMs, {
+                locked: lockedForTip,
+                handKey: tip.handId,
+              });
+              for (const ev of evs) showPluckFeedback(ev);
+            }
+
+            for (const pid of activeTouchDragIds.keys()) activeTipIds.add(`ptr-${pid}`);
+            rack.prunePointers(activeTipIds);
+            renderer.pruneTrails(activeTipIds, nowMs);
+          }
+        }
+      } else if (lastCursor) {
+        dwellState = updateUiDwell(lastCursor, nowMs);
       }
-    } else if (lastCursor) {
-      dwellState = updateUiDwell(lastCursor, nowMs);
+    } else {
+      const activeIds = new Set([...activeTouchDragIds.keys()].map((pid) => `ptr-${pid}`));
+      renderer.pruneTrails(activeIds, nowMs);
     }
-  } else {
-    const activeIds = new Set([...activeTouchDragIds.keys()].map((pid) => `ptr-${pid}`));
-    renderer.pruneTrails(activeIds, nowMs);
-  }
 
-  const stillAnimating = rack.stepAnimation(dt);
-  renderer.render({
-    rack,
-    cameraActive: mode === 'camera',
-    hands: lastHands,
-    pluckTips: lastPluckTips,
-    hoverBridgeId,
-    hoverStringId,
-    hoverMoveHandle,
-    draggingBoard: Boolean(boardDragState),
-    cursor: lastCursor,
-    dwell: dwellState,
-    nowMs,
-  });
-
-  if (mode === 'camera' || stillAnimating || renderer.trails.size > 0) {
-    rafId = requestAnimationFrame(tick);
+    stillAnimating = rack.stepAnimation(dt);
+    renderer.render({
+      rack,
+      cameraActive: mode === 'camera',
+      hands: lastHands,
+      pluckTips: lastPluckTips,
+      hoverBridgeId,
+      hoverStringId,
+      hoverMoveHandle,
+      draggingBoard: Boolean(boardDragState),
+      cursor: lastCursor,
+      dwell: dwellState,
+      nowMs,
+    });
+  } catch (err) {
+    console.error('Frame error recovered:', err);
+    setStatus(`Recovered from frame error: ${err?.message || err}`);
+  } finally {
+    // Always reschedule while active so a single exception can never permanently freeze the UI.
+    if (mode === 'camera' || stillAnimating || renderer.trails.size > 0) {
+      rafId = requestAnimationFrame(tick);
+    }
   }
 }
 

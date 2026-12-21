@@ -22,10 +22,13 @@ export function recommendedVideoConstraints(mobile = isMobileDevice()) {
       frameRate: { ideal: 24, max: 30 },
     };
   }
+  // MediaPipe downscales internally to 224x224; 640x480@30fps cuts GPU upload by 3x
+  // with identical hand landmark accuracy and dramatically lower latency.
   return {
     facingMode: 'user',
-    width: { ideal: 1280 },
-    height: { ideal: 720 },
+    width: { ideal: 640, max: 960 },
+    height: { ideal: 480, max: 720 },
+    frameRate: { ideal: 30, max: 30 },
   };
 }
 

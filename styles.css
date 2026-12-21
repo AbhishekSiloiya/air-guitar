@@ -745,7 +745,18 @@ body.tablet-mode .preset-btn {
   font-size: 0.88rem;
 }
 
-/* Disable expensive stacked backdrop-filters on mobile/tablet (Globe v1.1.1 learning) */
+/* Disable expensive stacked backdrop-filters on mobile/tablet OR while live video runs underneath */
+body.camera-active .hud-brand,
+body.camera-active .pill-group,
+body.camera-active .hud-btn,
+body.camera-active .note-card,
+body.camera-active .calibration-card,
+body.camera-active .gesture-toolbar,
+body.camera-active .dock-row {
+  backdrop-filter: none;
+  background: rgba(10, 17, 32, 0.88);
+}
+
 @media (pointer: coarse), (max-width: 900px) {
   .hud-brand,
   .pill-group,

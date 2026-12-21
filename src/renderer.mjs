@@ -89,6 +89,7 @@ export class StringStageRenderer {
     hoverStringId = null,
     hoverMoveHandle = false,
     draggingBoard = false,
+    draggingStringId = null,
     cursor = null,
     dwell = null,
     nowMs = performance.now(),
@@ -252,6 +253,20 @@ export class StringStageRenderer {
     ctx.fillStyle = nutGrad;
     roundRectPath(ctx, nutPx - 7, boardTop - 4, 14, boardH + 8, 6);
     ctx.fill();
+
+    // Subtle vertical glide guide when holding/dragging an individual string
+    if (draggingStringId) {
+      const yBounds = rack.getStringYBounds();
+      ctx.save();
+      ctx.setLineDash([5, 6]);
+      ctx.strokeStyle = 'rgba(159, 242, 203, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(nutPx - 14, yBounds.min * h);
+      ctx.lineTo(nutPx - 14, yBounds.max * h);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // 6. Render each string row independently (scales sleekly 1 -> 9 strings)
     const handleRBase = count === 1 ? 20 : count <= 3 ? 15 : count <= 5 ? 12.5 : count <= 7 ? 10.5 : 9.5;

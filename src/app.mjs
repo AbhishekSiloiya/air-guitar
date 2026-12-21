@@ -122,8 +122,8 @@ function invalidateDwellRects() {
 }
 
 /**
- * Sync the real HTML per-string left control clusters (big ▲ / ▼ buttons + select badge).
- * Only rebuilds DOM nodes when string count changes; otherwise updates positions & labels in place.
+ * Sync the real HTML per-string left control clusters (prominent holding grip icon + select badge).
+ * Both the grip icon and the badge support drag (Touch/Mouse) and pinch-hold (Camera) vertical movement.
  */
 function syncStringRailControls() {
   const strings = rack.strings;
@@ -131,7 +131,6 @@ function syncStringRailControls() {
   const sel = rack.getSelected();
   const w = renderer.width;
   const h = renderer.height;
-  const vBounds = rack.getVerticalBounds();
   railControlsEl.classList.toggle('dense', count >= 7 || h < 460);
 
   while (railControlsEl.children.length > count) {
@@ -144,6 +143,7 @@ function syncStringRailControls() {
     const pitch = inst.getPitch();
     const type = inst.stringType;
     const isSel = inst.id === sel.id;
+    const isDragging = stringDragState?.stringId === inst.id;
     const rowColor = type.id === 'acoustic' ? `hsl(${pitch.hue}, 88%, 68%)` : type.tintHex;
 
     let row = railControlsEl.children[i];
@@ -151,63 +151,53 @@ function syncStringRailControls() {
       row = document.createElement('div');
       row.className = 'string-row-ctrl';
       row.innerHTML =
-        '<button type="button" class="row-move-btn" data-move="-1" title="Move string up" aria-label="Move string up">▲</button>' +
-        '<button type="button" class="row-move-btn" data-move="1" title="Move string down" aria-label="Move string down">▼</button>' +
+        '<button type="button" class="row-grip-btn" title="Hold & drag (or pinch in Camera mode) to move this string up or down">' +
+          '<svg viewBox="0 0 18 24" width="16" height="20" aria-hidden="true">' +
+            '<circle cx="5.5" cy="5" r="2"/><circle cx="12.5" cy="5" r="2"/>' +
+            '<circle cx="5.5" cy="12" r="2"/><circle cx="12.5" cy="12" r="2"/>' +
+            '<circle cx="5.5" cy="19" r="2"/><circle cx="12.5" cy="19" r="2"/>' +
+          '</svg>' +
+        '</button>' +
         '<button type="button" class="row-select-btn"></button>';
 
-      row.querySelector('[data-move="-1"]').addEventListener('click', () => {
-        const id = row.dataset.stringId;
-        if (rack.moveString(id, -1)) {
-          const moved = rack.getSelected();
-          updatePitchUi(moved);
-          setStatus(rack.strings.length === 1 ? 'Moved string up.' : `Moved ${moved.getPitch().label} string up.`);
-          requestRender();
-        }
-      });
-      row.querySelector('[data-move="1"]').addEventListener('click', () => {
-        const id = row.dataset.stringId;
-        if (rack.moveString(id, 1)) {
-          const moved = rack.getSelected();
-          updatePitchUi(moved);
-          setStatus(rack.strings.length === 1 ? 'Moved string down.' : `Moved ${moved.getPitch().label} string down.`);
-          requestRender();
-        }
-      });
-      const selBtn = row.querySelector('.row-select-btn');
-      selBtn.addEventListener('pointerdown', (event) => {
+      const startDomDrag = (sourceBtn) => (event) => {
         const id = row.dataset.stringId;
         const target = rack.selectString(id);
         updatePitchUi(target, { syncRail: false });
-        selBtn.setPointerCapture?.(event.pointerId);
+        sourceBtn.setPointerCapture?.(event.pointerId);
         stringDragState = {
           pointerId: `dom-${event.pointerId}`,
           stringId: id,
           startY: event.clientY / Math.max(1, window.innerHeight),
           startStringY: target.getGeometry().y,
-          moved: false,
+          moved: sourceBtn.classList.contains('row-grip-btn'),
         };
-        selBtn.classList.add('dragging');
-        event.stopPropagation();
-      });
-      selBtn.addEventListener('pointermove', (event) => {
-        if (!stringDragState || stringDragState.pointerId !== `dom-${event.pointerId}`) return;
-        const currY = event.clientY / Math.max(1, window.innerHeight);
-        const deltaY = currY - stringDragState.startY;
-        if (Math.abs(deltaY) > 0.006) stringDragState.moved = true;
+        row.classList.add('dragging-row');
         if (stringDragState.moved) {
-          rack.setStringY(stringDragState.stringId, stringDragState.startStringY + deltaY);
-          syncStringRailControls();
-          setStatus(`Moved ${rack.getSelected().getPitch().label} string — release to drop.`);
+          setStatus(`Holding ${target.getPitch().label} — drag up or down and release.`);
           requestRender();
         }
         event.stopPropagation();
-      });
+      };
+      const moveDomDrag = (event) => {
+        if (!stringDragState || stringDragState.pointerId !== `dom-${event.pointerId}`) return;
+        const currY = event.clientY / Math.max(1, window.innerHeight);
+        const deltaY = currY - stringDragState.startY;
+        if (Math.abs(deltaY) > 0.005) stringDragState.moved = true;
+        if (stringDragState.moved) {
+          rack.setStringY(stringDragState.stringId, stringDragState.startStringY + deltaY);
+          syncStringRailControls();
+          setStatus(`Moving ${rack.getSelected().getPitch().label} — release to drop.`);
+          requestRender();
+        }
+        event.stopPropagation();
+      };
       const finishDomDrag = (event) => {
         if (!stringDragState || stringDragState.pointerId !== `dom-${event.pointerId}`) return;
         const wasMoved = stringDragState.moved;
         const target = rack.getSelected();
         stringDragState = null;
-        selBtn.classList.remove('dragging');
+        row.classList.remove('dragging-row');
         updatePitchUi(target);
         setStatus(wasMoved
           ? `Placed ${target.getPitch().label} string.`
@@ -215,8 +205,28 @@ function syncStringRailControls() {
         requestRender();
         event.stopPropagation();
       };
-      selBtn.addEventListener('pointerup', finishDomDrag);
-      selBtn.addEventListener('pointercancel', finishDomDrag);
+
+      const gripBtn = row.querySelector('.row-grip-btn');
+      const selBtn = row.querySelector('.row-select-btn');
+      for (const btn of [gripBtn, selBtn]) {
+        btn.addEventListener('pointerdown', startDomDrag(btn));
+        btn.addEventListener('pointermove', moveDomDrag);
+        btn.addEventListener('pointerup', finishDomDrag);
+        btn.addEventListener('pointercancel', finishDomDrag);
+      }
+      // Keyboard accessibility: ArrowUp/ArrowDown on focused grip icon nudges that string up/down.
+      gripBtn.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        event.stopPropagation();
+        const id = row.dataset.stringId;
+        const instTarget = rack.strings.find((s) => s.id === id);
+        if (!instTarget) return;
+        rack.setStringY(id, instTarget.getGeometry().y + (event.key === 'ArrowUp' ? -0.035 : 0.035));
+        syncStringRailControls();
+        setStatus(`Moved ${instTarget.getPitch().label} string ${event.key === 'ArrowUp' ? 'up' : 'down'}.`);
+        requestRender();
+      });
 
       railControlsEl.appendChild(row);
     }
@@ -225,22 +235,17 @@ function syncStringRailControls() {
     row.style.left = `${Math.round(geo.nutX * w - 4)}px`;
     row.style.top = `${Math.round(geo.y * h)}px`;
     row.style.setProperty('--row-color', rowColor);
+    row.classList.toggle('dragging-row', isDragging);
 
-    const upBtn = row.querySelector('[data-move="-1"]');
-    const downBtn = row.querySelector('[data-move="1"]');
+    const gripBtn = row.querySelector('.row-grip-btn');
     const selBtn = row.querySelector('.row-select-btn');
+    gripBtn.setAttribute('aria-label', `Hold and drag string ${i + 1} (${pitch.label}) up or down`);
 
-    upBtn.disabled = count === 1 ? rack.verticalOffset <= vBounds.min + 0.002 : i === 0;
-    downBtn.disabled = count === 1 ? rack.verticalOffset >= vBounds.max - 0.002 : i === count - 1;
-    upBtn.setAttribute('aria-label', count === 1 ? 'Move string up' : `Move string ${i + 1} up`);
-    downBtn.setAttribute('aria-label', count === 1 ? 'Move string down' : `Move string ${i + 1} down`);
-
-    selBtn.textContent = `⋮ ${pitch.label}·${type.shortLabel}`;
+    selBtn.textContent = `${pitch.label}·${type.shortLabel}`;
     selBtn.classList.toggle('selected', isSel);
-    selBtn.classList.toggle('dragging', stringDragState?.stringId === inst.id);
     selBtn.setAttribute('aria-pressed', String(isSel));
-    selBtn.setAttribute('title', 'Pinch & hold or drag up/down to move this string');
-    selBtn.setAttribute('aria-label', `Drag or select string ${i + 1}: ${pitch.label} ${type.label}`);
+    selBtn.setAttribute('title', 'Tap to select, or drag up/down to move');
+    selBtn.setAttribute('aria-label', `Select string ${i + 1}: ${pitch.label} ${type.label}`);
   }
   invalidateDwellRects();
 }
@@ -1125,6 +1130,7 @@ function tick(nowMs) {
       hoverStringId,
       hoverMoveHandle,
       draggingBoard: Boolean(boardDragState),
+      draggingStringId: stringDragState?.stringId ?? null,
       cursor: lastCursor,
       dwell: dwellState,
       nowMs,

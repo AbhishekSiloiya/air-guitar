@@ -73,105 +73,130 @@ html, body {
   transform: translate(-100%, -50%);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   pointer-events: auto;
-  padding-right: 12px;
+  padding-right: 14px;
 }
 
-.row-move-btn {
-  width: 34px;
-  height: 30px;
+/* Prominent holding grip icon button for dragging / pinching each string up & down */
+.row-grip-btn {
+  width: 40px;
+  height: 34px;
   padding: 0;
-  border-radius: 9px;
-  font-size: 0.78rem;
-  font-weight: 800;
+  border-radius: 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(16, 26, 48, 0.92);
-  border: 1px solid rgba(176, 202, 248, 0.34);
-  color: #e6f0ff;
+  cursor: grab;
+  touch-action: none;
+  background: linear-gradient(180deg, rgba(29, 44, 76, 0.96), rgba(15, 24, 44, 0.96));
+  border: 1.5px solid rgba(159, 242, 203, 0.36);
+  color: rgba(210, 232, 255, 0.92);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 
-.row-move-btn:hover:enabled,
-.row-move-btn.air-hover:enabled {
-  background: rgba(34, 72, 92, 0.96);
+.row-grip-btn svg {
+  fill: currentColor;
+  pointer-events: none;
+}
+
+.row-grip-btn:hover:enabled,
+.row-grip-btn.air-hover:enabled {
+  background: linear-gradient(180deg, rgba(34, 74, 88, 0.98), rgba(18, 44, 56, 0.98));
   border-color: var(--accent);
   color: var(--accent);
+  transform: scale(1.06);
+  box-shadow: 0 0 18px rgba(159, 242, 203, 0.32), 0 6px 18px rgba(0, 0, 0, 0.4);
 }
 
 .row-select-btn {
   min-width: 72px;
-  height: 30px;
-  padding: 0 11px;
+  height: 34px;
+  padding: 0 12px;
   border-radius: 999px;
-  font-size: 0.78rem;
+  font-size: 0.80rem;
   font-weight: 700;
+  letter-spacing: 0.01em;
   white-space: nowrap;
-  cursor: ns-resize;
+  cursor: grab;
   touch-action: none;
   background: rgba(11, 18, 34, 0.92);
-  border: 1.5px solid rgba(176, 202, 248, 0.30);
+  border: 1.5px solid rgba(176, 202, 248, 0.28);
   color: #dce8ff;
-}
-
-.row-select-btn.dragging {
-  background: rgba(24, 68, 76, 0.98);
-  border-color: #9ff2cb;
-  color: #ffffff;
-  box-shadow: 0 0 0 3px rgba(159, 242, 203, 0.5), 0 0 22px rgba(159, 242, 203, 0.35);
-  transform: scale(1.06);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
 }
 
 .row-select-btn.selected {
-  background: #18294a;
+  background: #172747;
   border-color: var(--row-color, #9ff2cb);
   color: var(--row-color, #9ff2cb);
-  box-shadow: 0 0 14px rgba(159, 242, 203, 0.22);
+  box-shadow: 0 0 16px rgba(159, 242, 203, 0.22), 0 4px 14px rgba(0, 0, 0, 0.32);
 }
 
-.string-rail-controls.dense .row-move-btn {
-  width: 30px;
-  height: 24px;
-  font-size: 0.68rem;
-  border-radius: 7px;
+.string-row-ctrl.dragging-row .row-grip-btn,
+.string-row-ctrl.dragging-row .row-select-btn {
+  cursor: grabbing;
+  background: rgba(24, 68, 76, 0.98);
+  border-color: #9ff2cb;
+  color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(159, 242, 203, 0.48), 0 0 24px rgba(159, 242, 203, 0.38);
+  transform: scale(1.05);
+}
+
+.string-rail-controls.dense .row-grip-btn {
+  width: 34px;
+  height: 25px;
+  border-radius: 8px;
+}
+
+.string-rail-controls.dense .row-grip-btn svg {
+  width: 13px;
+  height: 16px;
 }
 
 .string-rail-controls.dense .row-select-btn {
-  min-width: 58px;
-  height: 24px;
-  padding: 0 8px;
-  font-size: 0.70rem;
+  min-width: 60px;
+  height: 25px;
+  padding: 0 9px;
+  font-size: 0.72rem;
 }
 
-body.tablet-mode .string-rail-controls:not(.dense) .row-move-btn {
-  width: 40px;
-  height: 36px;
-  font-size: 0.88rem;
+body.tablet-mode .string-rail-controls:not(.dense) .row-grip-btn {
+  width: 48px;
+  height: 40px;
+  border-radius: 13px;
+}
+
+body.tablet-mode .string-rail-controls:not(.dense) .row-grip-btn svg {
+  width: 19px;
+  height: 23px;
 }
 
 body.tablet-mode .string-rail-controls:not(.dense) .row-select-btn {
-  min-width: 76px;
-  height: 36px;
-  font-size: 0.84rem;
+  min-width: 82px;
+  height: 40px;
+  font-size: 0.86rem;
 }
 
 @media (max-width: 640px) {
   .string-row-ctrl {
-    gap: 3px;
+    gap: 4px;
     padding-right: 6px;
   }
-  .row-move-btn {
-    width: 24px;
-    height: 22px;
-    font-size: 0.62rem;
-    border-radius: 6px;
+  .row-grip-btn {
+    width: 30px;
+    height: 24px;
+    border-radius: 7px;
+  }
+  .row-grip-btn svg {
+    width: 12px;
+    height: 15px;
   }
   .row-select-btn {
-    min-width: 44px;
-    height: 22px;
-    padding: 0 6px;
-    font-size: 0.62rem;
+    min-width: 46px;
+    height: 24px;
+    padding: 0 7px;
+    font-size: 0.64rem;
   }
 }
 
@@ -364,13 +389,15 @@ button.active.air-hover:enabled {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 10px 26px 10px;
+  gap: 5px;
+  padding: 9px 26px 9px;
   border-radius: 24px;
-  border: 1px solid hsla(var(--note-hue), 80%, 70%, 0.34);
-  background: rgba(11, 18, 34, 0.74);
+  border: 1px solid hsla(var(--note-hue), 80%, 70%, 0.32);
+  background: linear-gradient(180deg, rgba(16, 25, 46, 0.82), rgba(9, 15, 29, 0.86));
   backdrop-filter: blur(12px);
-  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.36);
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
   transition: transform 0.1s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
@@ -431,8 +458,20 @@ button.active.air-hover:enabled {
 }
 
 .stat-pill.type-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--type-color);
   border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.stat-pill.type-pill::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--type-color);
+  box-shadow: 0 0 8px var(--type-color);
 }
 
 .stat-pill.muted {
@@ -627,12 +666,14 @@ button.active.air-hover:enabled {
   justify-content: center;
   flex-wrap: nowrap;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 7px 11px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--glass);
+  border: 1px solid rgba(182, 206, 250, 0.24);
+  background: linear-gradient(180deg, rgba(14, 22, 42, 0.86), rgba(9, 15, 28, 0.90));
   backdrop-filter: blur(14px);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
   overflow-x: auto;
   max-width: calc(100vw - 20px);
 }

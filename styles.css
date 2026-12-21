@@ -55,8 +55,10 @@ html, body {
 
 .stage canvas { cursor: crosshair; }
 .stage canvas.hover-bridge { cursor: grab; }
+.stage canvas.hover-move { cursor: ns-resize; }
 .stage canvas.hover-badge { cursor: pointer; }
 .stage canvas.dragging-bridge { cursor: grabbing; }
+.stage canvas.dragging-board { cursor: ns-resize; }
 
 /* Base buttons */
 button {
@@ -521,11 +523,18 @@ button.active.air-hover:enabled {
 }
 
 .type-group,
-.count-group {
+.count-group,
+.move-group {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
+}
+
+.move-btn {
+  min-width: 34px;
+  padding: 0 9px;
+  font-size: 0.78rem;
 }
 
 .dock-label {

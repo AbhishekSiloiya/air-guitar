@@ -32,6 +32,8 @@ const pluckBtn = document.getElementById('pluck-btn');
 
 const addStringBtn = document.getElementById('add-string-btn');
 const removeStringBtn = document.getElementById('remove-string-btn');
+const moveUpBtn = document.getElementById('move-up-btn');
+const moveDownBtn = document.getElementById('move-down-btn');
 const stringCountEl = document.getElementById('string-count');
 const tuneLabelEl = document.getElementById('tune-label');
 const typeBtns = [...document.querySelectorAll('[data-type]')];
@@ -72,7 +74,7 @@ let tabletMode = params.get('tablet') === '1' || mobileEnv;
 // Core engines
 let activeProfile = loadSavedCalibration();
 let activeSettings = buildCalibratedSettings(activeProfile);
-const rack = new MultiStringRack(activeSettings, { maxStrings: 6 });
+const rack = new MultiStringRack(activeSettings, { maxStrings: defaultSettings.maxStrings ?? 9 });
 const renderer = new StringStageRenderer(canvasEl, { isMobile: mobileEnv });
 const airController = new AirStringController(activeSettings, { tabletMode });
 const calibrator = new HandCalibrator();
@@ -86,10 +88,13 @@ let calibrating = false;
 let lastDetectAt = 0;
 let lastVideoTime = -1;
 let lastHands = [];
+let lastPluckTips = [];
 let lastCursor = null;
 let hoverBridgeId = null;
 let hoverStringId = null;
-let activeTouchDragIds = new Map(); // pointerId -> 'bridge' | 'pluck'
+let hoverMoveHandle = false;
+let boardDragState = null; // { pointerId, startY, startOffset }
+let activeTouchDragIds = new Map(); // pointerId -> 'bridge' | 'pluck' | 'move-board'
 let rafId = null;
 let lastFrameMs = performance.now();
 let pulseTimeout = null;
@@ -158,6 +163,9 @@ function updateControlsUi() {
   stringCountEl.textContent = `${count} / ${rack.maxStrings}`;
   addStringBtn.disabled = count >= rack.maxStrings;
   removeStringBtn.disabled = count <= 1;
+  const vBounds = rack.getVerticalBounds();
+  moveUpBtn.disabled = rack.verticalOffset <= vBounds.min + 0.002;
+  moveDownBtn.disabled = rack.verticalOffset >= vBounds.max - 0.002;
   pluckBtn.textContent = count > 1 ? 'Strum ♪' : 'Pluck ♪';
   tuneLabelEl.textContent = count > 1 ? `String ${selIdx}` : 'Open pitch';
 
@@ -305,17 +313,30 @@ function findDirectStringHit(pt) {
   return best;
 }
 
+function isOverMoveHandle(pt, pad = 10) {
+  const rect = renderer.getMoveHandleRect();
+  if (!rect) return false;
+  const px = pt.x * renderer.width;
+  const py = pt.y * renderer.height;
+  return px >= rect.x - pad && px <= rect.x + rect.w + pad &&
+    py >= rect.y - pad && py <= rect.y + rect.h + pad;
+}
+
 function updateHoverCursor(pt) {
   const aspect = renderer.width / Math.max(1, renderer.height);
-  const badge = findLeftBadgeHit(pt);
-  const bridge = rack.findBridgeHit(pt, aspect);
-  const str = !bridge && !badge ? findDirectStringHit(pt) : null;
+  const moveHit = isOverMoveHandle(pt);
+  const badge = !moveHit ? findLeftBadgeHit(pt) : null;
+  const bridge = !moveHit ? rack.findBridgeHit(pt, aspect) : null;
+  const str = !moveHit && !bridge && !badge ? findDirectStringHit(pt) : null;
 
+  hoverMoveHandle = moveHit;
   hoverBridgeId = bridge?.id ?? null;
   hoverStringId = str?.id ?? null;
+  canvasEl.classList.toggle('hover-move', moveHit && !boardDragState);
   canvasEl.classList.toggle('hover-bridge', Boolean(bridge) && !rack.isDraggingAnyBridge());
   canvasEl.classList.toggle('hover-badge', Boolean(badge));
   canvasEl.classList.toggle('dragging-bridge', rack.isDraggingAnyBridge());
+  canvasEl.classList.toggle('dragging-board', Boolean(boardDragState));
 }
 
 canvasEl.addEventListener('pointerdown', (event) => {
@@ -323,6 +344,16 @@ canvasEl.addEventListener('pointerdown', (event) => {
   const pt = canvasNormPoint(event);
   const aspect = renderer.width / Math.max(1, renderer.height);
   canvasEl.setPointerCapture?.(event.pointerId);
+
+  // 0. Dragging the top-center fretboard pill shifts all strings up/down.
+  if (isOverMoveHandle(pt)) {
+    activeTouchDragIds.set(event.pointerId, 'move-board');
+    boardDragState = { pointerId: `ptr-${event.pointerId}`, startY: pt.y, startOffset: rack.verticalOffset };
+    canvasEl.classList.add('dragging-board');
+    setStatus('Drag up or down to reposition the frets.');
+    requestRender();
+    return;
+  }
 
   // 1. Clicking a left nut badge selects that string for editing (open pitch & type).
   const badgeHit = findLeftBadgeHit(pt);
@@ -371,6 +402,13 @@ canvasEl.addEventListener('pointermove', (event) => {
   const role = activeTouchDragIds.get(event.pointerId);
   const now = performance.now();
 
+  if (role === 'move-board' && boardDragState?.pointerId === `ptr-${event.pointerId}`) {
+    rack.setVerticalOffset(boardDragState.startOffset + (pt.y - boardDragState.startY));
+    updateControlsUi();
+    requestRender();
+    return;
+  }
+
   if (role === 'bridge') {
     const owner = rack.findActiveDragOwner(`ptr-${event.pointerId}`);
     if (owner) {
@@ -395,6 +433,11 @@ canvasEl.addEventListener('pointermove', (event) => {
 
 function releasePointer(event) {
   const role = activeTouchDragIds.get(event.pointerId);
+  if (role === 'move-board' && boardDragState?.pointerId === `ptr-${event.pointerId}`) {
+    boardDragState = null;
+    canvasEl.classList.remove('dragging-board');
+    setStatus('Fret position updated.');
+  }
   if (role === 'bridge') {
     const owner = rack.findActiveDragOwner(`ptr-${event.pointerId}`);
     if (owner) {
@@ -414,7 +457,8 @@ canvasEl.addEventListener('pointercancel', releasePointer);
 canvasEl.addEventListener('pointerleave', () => {
   hoverBridgeId = null;
   hoverStringId = null;
-  canvasEl.classList.remove('hover-bridge', 'hover-badge');
+  hoverMoveHandle = false;
+  canvasEl.classList.remove('hover-bridge', 'hover-badge', 'hover-move');
   requestRender();
 });
 
@@ -455,6 +499,20 @@ removeStringBtn.addEventListener('click', () => {
     setStatus(`${rack.strings.length} string${rack.strings.length === 1 ? '' : 's'} active.`);
     requestRender();
   }
+});
+
+moveUpBtn.addEventListener('click', () => {
+  rack.nudgeVerticalOffset(-0.035);
+  updateControlsUi();
+  setStatus('Moved frets up.');
+  requestRender();
+});
+
+moveDownBtn.addEventListener('click', () => {
+  rack.nudgeVerticalOffset(0.035);
+  updateControlsUi();
+  setStatus('Moved frets down.');
+  requestRender();
 });
 
 for (const btn of typeBtns) {
@@ -565,6 +623,12 @@ window.addEventListener('keydown', (event) => {
     updatePitchUi(sel);
     setStatus(`String ${rack.strings.indexOf(sel) + 1} → ${p.label} (${p.freq.toFixed(1)} Hz)`);
     requestRender();
+  } else if (event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    event.preventDefault();
+    rack.nudgeVerticalOffset(event.key === 'ArrowUp' ? -0.035 : 0.035);
+    updateControlsUi();
+    setStatus(event.key === 'ArrowUp' ? 'Moved frets up.' : 'Moved frets down.');
+    requestRender();
   } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
     event.preventDefault();
     const idx = BASE_STRINGS.findIndex((s) => s.id === sel.base.id);
@@ -640,7 +704,9 @@ function stopCameraMode() {
   videoEl.hidden = true;
   mode = 'touch';
   lastHands = [];
+  lastPluckTips = [];
   lastCursor = null;
+  boardDragState = null;
   clearDwell();
   airController.reset();
   rack.prunePointers(new Set());
@@ -798,6 +864,7 @@ function tick(nowMs) {
       } else {
         const tracked = airController.step(frame);
         lastHands = tracked.hands;
+        lastPluckTips = tracked.pluckTips;
         lastCursor = tracked.cursor;
         dwellState = updateUiDwell(lastCursor, nowMs);
         const aspect = renderer.width / Math.max(1, renderer.height);
@@ -805,10 +872,25 @@ function tick(nowMs) {
         const activeTipIds = new Set();
         for (const tip of tracked.pluckTips) {
           activeTipIds.add(tip.id);
-          renderer.addTrailPoint(tip.id, tip.x, tip.y, nowMs);
+          const handColor = tip.handId === 'left' ? '#7ef7d4' : '#ffbd73';
+          renderer.addTrailPoint(tip.id, tip.x, tip.y, nowMs, handColor);
+
+          // Allow pinching the top-center handle pill to move the entire fretboard vertically
+          if (tip.pinching && tip.pinchPoint && !dwellState.overUi) {
+            if (boardDragState?.pointerId === tip.id) {
+              rack.setVerticalOffset(boardDragState.startOffset + (tip.pinchPoint.y - boardDragState.startY));
+              updateControlsUi();
+            } else if (!boardDragState && tip.finger === 'index' && isOverMoveHandle(tip.pinchPoint, 18)) {
+              boardDragState = { pointerId: tip.id, startY: tip.pinchPoint.y, startOffset: rack.verticalOffset };
+              setStatus('Sliding frets vertically — release to lock.');
+            }
+          } else if (boardDragState?.pointerId === tip.id) {
+            boardDragState = null;
+            setStatus('Fret position locked.');
+          }
 
           const owner = rack.findActiveDragOwner(tip.id);
-          if (tip.pinching && tip.pinchPoint && !dwellState.overUi) {
+          if (tip.pinching && tip.pinchPoint && !dwellState.overUi && boardDragState?.pointerId !== tip.id) {
             if (!owner) {
               const hit = rack.findBridgeHit(tip.pinchPoint, aspect);
               if (hit) {
@@ -826,8 +908,12 @@ function tick(nowMs) {
             if (snapped) setStatus(`Tuned String ${rack.strings.indexOf(owner) + 1} to ${snapped.label}`);
           }
 
+          const lockedForTip = dwellState.overUi ||
+            Boolean(rack.findActiveDragOwner(tip.id)) ||
+            boardDragState?.pointerId === tip.id;
           const evs = rack.updatePointer(tip.id, { x: tip.x, y: tip.y }, nowMs, {
-            locked: dwellState.overUi || Boolean(rack.findActiveDragOwner(tip.id)),
+            locked: lockedForTip,
+            handKey: tip.handId,
           });
           for (const ev of evs) showPluckFeedback(ev);
         }
@@ -849,8 +935,11 @@ function tick(nowMs) {
     rack,
     cameraActive: mode === 'camera',
     hands: lastHands,
+    pluckTips: lastPluckTips,
     hoverBridgeId,
     hoverStringId,
+    hoverMoveHandle,
+    draggingBoard: Boolean(boardDragState),
     cursor: lastCursor,
     dwell: dwellState,
     nowMs,
@@ -864,7 +953,7 @@ function tick(nowMs) {
 // Initial boot + URL query params (?base=E3&strings=4&type=harp&tablet=1)
 const initialBase = params.get('base');
 const initialType = params.get('type');
-const initialStrings = Math.max(1, Math.min(6, Number(params.get('strings')) || 1));
+const initialStrings = Math.max(1, Math.min(defaultSettings.maxStrings ?? 9, Number(params.get('strings')) || 1));
 
 function syncRackLayout() {
   rack.layoutStrings({ compactHeight: window.innerHeight <= 460 });
@@ -902,6 +991,8 @@ window.__airGuitar = {
     tabletMode,
     soundEnabled: stringAudio.enabled,
     stringCount: rack.strings.length,
+    maxStrings: rack.maxStrings,
+    verticalOffset: rack.verticalOffset,
     selectedType: rack.getSelected().stringType.id,
     pitch: rack.getSelected().getPitch(),
     strings: rack.strings.map((s) => ({ id: s.id, type: s.stringType.id, note: s.getPitch().label })),

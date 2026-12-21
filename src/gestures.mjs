@@ -154,16 +154,41 @@ export class AirStringController {
       handId: active.id,
     };
 
-    // Pass fast *raw-blended* tips to the string crossing detector for instant pluck responsiveness,
-    // while keeping the smooth tip for UI dwell stability.
-    const pluckTips = mappedHands.map((h) => ({
-      id: `hand-${h.id}`,
-      handId: h.id,
-      x: h.rawTip.x,
-      y: h.rawTip.y,
-      pinching: h.pinching,
-      pinchPoint: h.pinch ? { x: h.pinch.x, y: h.pinch.y } : null,
-    }));
+    // Pass fast *raw-blended* tips for ALL independent pluck fingers:
+    // - Both hands' index fingertips (landmark 8) always active so left & right hands play independently.
+    // - Middle fingertip (landmark 12) activates independently when spread clear of index tip (no accidental double-pluck).
+    const spreadMin = c.twoFingerSpreadMin ?? 0.048;
+    const pluckTips = [];
+    for (const h of mappedHands) {
+      pluckTips.push({
+        id: `hand-${h.id}`,
+        handId: h.id,
+        finger: 'index',
+        x: h.rawTip.x,
+        y: h.rawTip.y,
+        pinching: h.pinching,
+        pinchPoint: h.pinch ? { x: h.pinch.x, y: h.pinch.y } : null,
+      });
+
+      const midTip = h.landmarks[12];
+      const wrist = h.landmarks[0];
+      const midPip = h.landmarks[10];
+      if (midTip && wrist && midPip) {
+        const midRaised = dist(midTip, wrist, aspect) > 1.05 * dist(midPip, wrist, aspect);
+        const spreadGap = dist(midTip, h.rawTip, aspect);
+        if (midRaised && spreadGap >= spreadMin && !h.pinching) {
+          pluckTips.push({
+            id: `hand-${h.id}-mid`,
+            handId: h.id,
+            finger: 'middle',
+            x: midTip.x,
+            y: midTip.y,
+            pinching: false,
+            pinchPoint: null,
+          });
+        }
+      }
+    }
 
     return {
       cursor: { ...this.cursor },

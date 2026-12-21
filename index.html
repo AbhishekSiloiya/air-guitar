@@ -99,8 +99,8 @@
       <button id="btn-stop-camera" type="button" class="chip-btn primary">Stop</button>
     </div>
 
-    <!-- Row 1: String Type picker + Add/Remove Strings + Strum -->
-    <div class="dock-row type-dock" id="type-dock" aria-label="String voice type and string count">
+    <!-- Row 1: String Type picker + Add/Remove Strings (up to 9) + Move frets ▲/▼ + Strum -->
+    <div class="dock-row type-dock" id="type-dock" aria-label="String voice type, string count, and vertical position">
       <div class="type-group" role="group" aria-label="Choose string type">
         <span class="dock-label">Type</span>
         <button type="button" class="type-btn active" data-type="acoustic" aria-pressed="true">Acoustic</button>
@@ -112,8 +112,13 @@
       <span class="dock-divider" aria-hidden="true"></span>
       <div class="count-group" role="group" aria-label="Add or remove strings">
         <button id="remove-string-btn" type="button" class="count-btn" aria-label="Remove selected string" disabled>−</button>
-        <span class="count-chip" id="string-count">1 / 6</span>
+        <span class="count-chip" id="string-count">1 / 9</span>
         <button id="add-string-btn" type="button" class="count-btn add" aria-label="Add a string">+ String</button>
+      </div>
+      <span class="dock-divider" aria-hidden="true"></span>
+      <div class="move-group" role="group" aria-label="Move frets up or down">
+        <button id="move-up-btn" type="button" class="count-btn move-btn" title="Move frets up (Shift+↑)" aria-label="Move frets up">▲</button>
+        <button id="move-down-btn" type="button" class="count-btn move-btn" title="Move frets down (Shift+↓)" aria-label="Move frets down">▼</button>
       </div>
       <span class="dock-divider" aria-hidden="true"></span>
       <button id="pluck-btn" type="button" class="pluck-btn" title="Pluck or strum strings (Space)">Pluck ♪</button>
@@ -131,6 +136,8 @@
       <button type="button" class="preset-btn" data-base="C4" aria-pressed="false">C4</button>
       <button type="button" class="preset-btn" data-base="D4" aria-pressed="false">D4</button>
       <button type="button" class="preset-btn" data-base="E4" aria-pressed="false">E4</button>
+      <button type="button" class="preset-btn" data-base="G4" aria-pressed="false">G4</button>
+      <button type="button" class="preset-btn" data-base="A4" aria-pressed="false">A4</button>
     </nav>
   </div>
 

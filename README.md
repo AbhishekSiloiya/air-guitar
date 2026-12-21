@@ -1,8 +1,8 @@
-# Air Guitar (`v1.0.0` — Multi-String & 5 Voices)
+# Air Guitar (`v1.0.0` — 9 Strings, Dual-Hand Play & 5 Voices)
 
-An interactive **1-to-6-string Air Guitar** built with zero dependencies for laptops, tablets, phones, and TVs — applying every gesture, calibration, performance, and UX learning from [Gesture-Controlled Globe](https://github.com/AbhishekSiloiya/gesture-controlled-globe).
+An interactive **1-to-9-string Air Guitar** built with zero dependencies for laptops, tablets, phones, and TVs — applying every gesture, calibration, performance, and UX learning from [Gesture-Controlled Globe](https://github.com/AbhishekSiloiya/gesture-controlled-globe).
 
-- **Phase:** `v1.0.0` (1–6 strings, 5 string types, live chord detection — ready for local test & GitHub publish)
+- **Phase:** `v1.0.0` (1–9 strings, alternating frets, movable fretboard, dual-hand multi-finger plucking, 5 string types, live chord detection — ready for local test & GitHub publish)
 - **Planned repo (public, GitHub Pages HTTPS):** `https://github.com/AbhishekSiloiya/air-guitar`
 - **Roadmap & phases:** [ROADMAP.md](./docs/ROADMAP.md)
 - **Learnings & bugs caught:** [LEARNINGS.md](./docs/LEARNINGS.md)
@@ -20,20 +20,21 @@ Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) in Chrome, Edge, or Safari
 ## How to play
 
 1. Tap **`Enable sound`** (unlocks Web Audio Karplus-Strong plucked string synthesis).
-2. **Build your instrument (1 to 6 strings):**
+2. **Build your instrument (1 to 9 strings):**
    - Pick a **string type** (**`Acoustic`**, **`Nylon`**, **`Electric`**, **`Bass`**, or **`Harp`**) — each string keeps its own distinct synthesized voice and visual palette (`AC`, `NY`, `EL`, `BA`, `HA`).
-   - Tap **`+ String`** to add up to 6 strings (defaulting to a lush C-major harmony: `C3 → E3 → G3 → B3 → D4 → E4`, or `G2` first for Bass!) and **`−`** to remove the selected string.
-   - Click any string's **left badge** (e.g. `E3 · EL`) to select it and change its **open pitch** (`G2`–`E4`) or **string type** independently.
+   - Tap **`+ String`** to add up to **9 strings** (harmonious progression: `C3 → E3 → G3 → B3 → C4 → D4 → E4 → G4 → A4`, or `G2` first for Bass!) and **`−`** to remove the selected string.
+   - Alternating vertical fret color columns and alternating horizontal string lanes keep up to 9 slimmer frets crisp and scannable.
+   - **Move the frets up and down** via the top-center **`↕ Move frets`** drag pill (mouse/touch or pinch-drag in Camera mode), the **`▲` / `▼`** buttons, or **`Shift + ↑ / ↓`**.
+   - Click any string's **left badge** (e.g. `E3·EL`) to select it and change its **open pitch** (`G2`–`A4`) or **string type** independently.
 3. **Touch / Mouse mode (default):**
    - **Drag any movable bridge knob** left to shorten that string (higher pitch) or right to lengthen it (lower pitch). Releasing snaps cleanly to the nearest semitone.
-   - **Swipe vertically across all strings to strum**, or **click directly** on a string to pluck it. Playing 3+ distinct notes together displays the **detected chord** (e.g., `C major`, `A minor`, `C maj7`).
+   - **Use multiple fingers independently** on touchscreens or **swipe vertically across strings to strum**. Playing 3+ distinct notes together displays the **detected chord** (e.g., `C major`, `A minor`, `C maj7`).
    - Tap **`Pluck ♪`** / **`Strum ♪`** to trigger all active strings in a staggered sweep.
-4. **Camera mode:**
-   - **Sweep your fingertip** across one or more glowing strings to pluck or strum — one crossing fires one clean note, with clearance re-arming so hand wobble never double-triggers.
-   - **Pinch any bridge knob** and slide left/right to tune the pitch; release to lock it.
-   - **Point & hold (`2s` default, `1.5s / 2s / 3s` picker)** on any HUD button, string type, `+ String`, or open-pitch preset to trigger it with the circular dwell ring (`350ms` wobble grace).
-   - **Tablet / TV reach** maps the comfortable middle `64%×68%` of the camera frame to the whole screen.
-5. **Keyboard shortcuts:** `Space` pluck/strum · `+ / −` add/remove string · `← / →` raise / lower selected string by 1 semitone · `↑ / ↓` switch open pitch · `M` toggle sound · `R` reset to 1 string · `Escape` close calibration.
+4. **Camera mode (dual-hand & multi-finger):**
+   - **Left hand (mint)** and **Right hand (gold)** track independently — pluck different strings at different speeds simultaneously! When your **middle finger** spreads clear of your index finger, it tracks as its own plucking tip too (with same-spot pair protection so adjacent fingers never double-fire one note).
+   - **Pinch any bridge knob** to tune; **pinch `↕ Move frets`** to slide the fretboard up or down.
+   - **Point & hold (`2s` default, `1.5s / 2s / 3s` picker)** on any HUD button, string type, `+ String`, **`▲ / ▼`**, or open-pitch preset (`350ms` wobble grace).
+5. **Keyboard shortcuts:** `Space` pluck/strum · `+ / −` add/remove string · `Shift + ↑ / ↓` move frets up/down · `← / →` raise / lower selected string by 1 semitone · `↑ / ↓` switch open pitch · `M` toggle sound · `R` reset · `Escape` close calibration.
 
 ## Run tests
 
@@ -43,7 +44,7 @@ Zero dependencies — requires Node.js 20+:
 npm test
 ```
 
-Runs **19 automated unit & synthetic replay tests** covering pitch/length math, chord detection (`C major`, `A minor`, `C maj7`), single-crossing pluck hysteresis, speed-to-velocity without pitch drift, bridge drag lock, teleport jump guard, vibration decay, multi-string `MultiStringRack` add/remove/mix-types/strum, camera mirroring, mobile/iPadOS detection, 3-step hand calibration, pinch debounce, and a full **6-second synthetic hand replay**.
+Runs **22 automated unit & synthetic replay tests** covering pitch/length math, chord detection (`C major`, `A minor`, `C maj7`), single-crossing pluck hysteresis, speed-to-velocity, bridge drag lock, teleport jump guard, 9-string `MultiStringRack`, vertical fretboard bounds clamping, simultaneous dual-hand/multi-finger plucking, same-spot pair guard, independent spread middle-finger detection, camera mirroring, calibration, and the **6-second synthetic hand replay**.
 
 ## Project structure
 

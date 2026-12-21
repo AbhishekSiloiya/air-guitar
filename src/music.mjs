@@ -126,8 +126,8 @@ export function getStringType(id = 'acoustic') {
  * laptop, tablet, phone, and TV speakers.
  */
 export const BASE_STRINGS = Object.freeze([
-  Object.freeze({ id: 'G2', label: 'G2', fullLabel: 'G2', midi: 43, freq: 97.9989, gauge: 4.4, description: 'Deep bass' }),
-  Object.freeze({ id: 'C3', label: 'C3', fullLabel: 'C3', midi: 48, freq: 130.8128, gauge: 3.8, description: 'Warm bass' }),
+  Object.freeze({ id: 'G2', label: 'G2', fullLabel: 'G2', midi: 43, freq: 97.9989, gauge: 4.3, description: 'Deep bass' }),
+  Object.freeze({ id: 'C3', label: 'C3', fullLabel: 'C3', midi: 48, freq: 130.8128, gauge: 3.7, description: 'Warm bass' }),
   Object.freeze({ id: 'E3', label: 'E3', fullLabel: 'E3', midi: 52, freq: 164.8138, gauge: 3.2, description: 'Classic low' }),
   Object.freeze({ id: 'G3', label: 'G3', fullLabel: 'G3', midi: 55, freq: 195.9977, gauge: 2.8, description: 'Acoustic mid' }),
   Object.freeze({ id: 'A3', label: 'A3', fullLabel: 'A3', midi: 57, freq: 220.0, gauge: 2.5, description: 'Balanced' }),
@@ -135,10 +135,12 @@ export const BASE_STRINGS = Object.freeze([
   Object.freeze({ id: 'C4', label: 'C4', fullLabel: 'C4', midi: 60, freq: 261.6256, gauge: 2.1, description: 'Bright high' }),
   Object.freeze({ id: 'D4', label: 'D4', fullLabel: 'D4', midi: 62, freq: 293.6648, gauge: 2.0, description: 'Crisp upper' }),
   Object.freeze({ id: 'E4', label: 'E4', fullLabel: 'E4', midi: 64, freq: 329.6276, gauge: 1.9, description: 'Top sparkle' }),
+  Object.freeze({ id: 'G4', label: 'G4', fullLabel: 'G4', midi: 67, freq: 391.9954, gauge: 1.75, description: 'Airy lead' }),
+  Object.freeze({ id: 'A4', label: 'A4', fullLabel: 'A4', midi: 69, freq: 440.0, gauge: 1.65, description: 'Bell treble' }),
 ]);
 
-/** Musical default progression when adding strings 1 -> 6 (instant C-major harmony). */
-export const DEFAULT_ADD_SEQUENCE = Object.freeze(['C3', 'E3', 'G3', 'B3', 'D4', 'E4']);
+/** Musical default progression when adding strings 1 -> 9 (lush open C-major/pentatonic harmony). */
+export const DEFAULT_ADD_SEQUENCE = Object.freeze(['C3', 'E3', 'G3', 'B3', 'C4', 'D4', 'E4', 'G4', 'A4']);
 
 const CHORD_TEMPLATES = Object.freeze([
   { name: 'major', suffix: '', intervals: [0, 4, 7] },

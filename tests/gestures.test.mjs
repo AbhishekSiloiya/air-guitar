@@ -111,3 +111,23 @@ test('synthetic 6s replay performs slow pluck, suppresses wobble, fast pluck, br
   assert.ok(plucks[1].velocity > plucks[0].velocity, 'Second fast pluck should be louder than first slow pluck');
   assert.ok(plucks[2].freq > plucks[0].freq * 1.5, `Third pluck after shortening bridge should be much higher (${plucks[2].label} vs ${plucks[0].label})`);
 });
+
+test('AirStringController emits independent middle finger tip only when spread apart', () => {
+  const ctrl = new AirStringController();
+  const handSpread = sampleHand('right', 0.5, 0.4);
+  // Spread middle finger clearly right & raised above knuckle
+  handSpread.landmarks[12] = { x: 0.58, y: 0.36, z: 0 };
+  handSpread.landmarks[10] = { x: 0.56, y: 0.46, z: 0 };
+
+  const outSpread = ctrl.step({ width: 1280, height: 720, timestampMs: 100, hands: [handSpread] });
+  assert.equal(outSpread.pluckTips.length, 2);
+  assert.deepEqual(outSpread.pluckTips.map((t) => t.finger), ['index', 'middle']);
+
+  const handClose = sampleHand('right', 0.5, 0.4);
+  handClose.landmarks[12] = { x: 0.51, y: 0.40, z: 0 };
+  handClose.landmarks[10] = { x: 0.51, y: 0.46, z: 0 };
+
+  const outClose = ctrl.step({ width: 1280, height: 720, timestampMs: 140, hands: [handClose] });
+  assert.equal(outClose.pluckTips.length, 1);
+  assert.equal(outClose.pluckTips[0].finger, 'index');
+});

@@ -10,9 +10,11 @@ const HAND_CONNECTIONS = [
 ];
 
 /**
- * Retina Canvas renderer for 1 to 6 adjustable Air Guitar strings.
- * Renders each string's distinct type palette (Acoustic, Nylon, Electric, Bass, Harp)
- * and keeps mobile/tablet rendering fast via dynamic DPR and zero heavy blur filters.
+ * Retina Canvas renderer for 1 to 9 adjustable Air Guitar strings.
+ * - Alternating vertical fret bands + alternating horizontal string lanes.
+ * - Slimmer lane heights & sleek handles as string count climbs to 9.
+ * - Top-center drag handle pill for sliding the whole fretboard up and down.
+ * - Color-coded dual-hand & multi-finger pluck orbs and comet trails.
  */
 export class StringStageRenderer {
   constructor(canvas, { isMobile = false } = {}) {
@@ -22,7 +24,8 @@ export class StringStageRenderer {
     this.width = 1;
     this.height = 1;
     this.dpr = 1;
-    this.trails = new Map();
+    this.trails = new Map(); // id -> { color, points: Array<{ x, y, t }> }
+    this.lastMoveHandleRect = null;
     this.resize();
   }
 
@@ -45,12 +48,18 @@ export class StringStageRenderer {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  addTrailPoint(id, x, y, nowMs) {
-    let list = this.trails.get(id);
-    if (!list) {
-      list = [];
-      this.trails.set(id, list);
+  getMoveHandleRect() {
+    return this.lastMoveHandleRect;
+  }
+
+  addTrailPoint(id, x, y, nowMs, color = null) {
+    let entry = this.trails.get(id);
+    if (!entry) {
+      entry = { color, points: [] };
+      this.trails.set(id, entry);
     }
+    if (color) entry.color = color;
+    const list = entry.points;
     const last = list[list.length - 1];
     if (!last || Math.hypot(x - last.x, y - last.y) > 0.0025) {
       list.push({ x, y, t: nowMs });
@@ -62,7 +71,8 @@ export class StringStageRenderer {
 
   pruneTrails(activeIds, nowMs) {
     const cutoff = nowMs - 220;
-    for (const [id, list] of [...this.trails.entries()]) {
+    for (const [id, entry] of [...this.trails.entries()]) {
+      const list = entry.points;
       while (list.length > 0 && list[0].t < cutoff) list.shift();
       if (!activeIds.has(id) && list.length === 0) {
         this.trails.delete(id);
@@ -74,8 +84,11 @@ export class StringStageRenderer {
     rack,
     cameraActive = false,
     hands = [],
+    pluckTips = [],
     hoverBridgeId = null,
     hoverStringId = null,
+    hoverMoveHandle = false,
+    draggingBoard = false,
     cursor = null,
     dwell = null,
     nowMs = performance.now(),
@@ -89,62 +102,105 @@ export class StringStageRenderer {
 
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Acoustic stage board behind all strings (expands gracefully from 1 -> 6 strings)
+    // 1. Fretboard geometry (slimmer padding & tighter lanes up to 9 strings)
     const firstGeo = strings[0].getGeometry();
     const lastGeo = strings[count - 1].getGeometry();
     const nutPx = firstGeo.nutX * w;
     const maxPx = firstGeo.maxX * w;
     const fullPx = maxPx - nutPx;
-    const lanePx = count === 1 ? Math.max(56, Math.min(88, h * 0.116)) : Math.max(40, (lastGeo.y - firstGeo.y) * h / Math.max(1, count - 1));
-    const padY = count === 1 ? lanePx * 0.5 : Math.max(30, lanePx * 0.62);
+    const lanePx = count === 1
+      ? Math.max(48, Math.min(68, h * 0.092))
+      : Math.max(24, ((lastGeo.y - firstGeo.y) * h) / Math.max(1, count - 1));
+    const padY = count === 1 ? lanePx * 0.5 : Math.max(17, lanePx * 0.52);
     const boardTop = firstGeo.y * h - padY;
     const boardBottom = lastGeo.y * h + padY;
     const boardH = boardBottom - boardTop;
     const centerY = (boardTop + boardBottom) * 0.5;
     const selPitch = selected.getPitch();
 
-    // Soft ambient glow behind the active fretboard
-    const auraR = Math.max(160, Math.min(w * 0.42, fullPx * 0.65));
+    // Soft ambient glow behind the fretboard
+    const auraR = Math.max(150, Math.min(w * 0.42, fullPx * 0.65));
     const maxEnergy = strings.reduce((m, s) => Math.max(m, s.vibration.energy), 0);
-    const aura = ctx.createRadialGradient(nutPx + fullPx * 0.5, centerY, 12, nutPx + fullPx * 0.5, centerY, auraR * (1 + maxEnergy * 0.25));
-    aura.addColorStop(0, `hsla(${selPitch.hue}, 82%, 58%, ${(cameraActive ? 0.11 : 0.15) + maxEnergy * 0.14})`);
+    const aura = ctx.createRadialGradient(nutPx + fullPx * 0.5, centerY, 12, nutPx + fullPx * 0.5, centerY, auraR * (1 + maxEnergy * 0.22));
+    aura.addColorStop(0, `hsla(${selPitch.hue}, 82%, 58%, ${(cameraActive ? 0.10 : 0.14) + maxEnergy * 0.14})`);
     aura.addColorStop(0.55, 'rgba(30, 42, 74, 0.08)');
     aura.addColorStop(1, 'rgba(5, 8, 17, 0)');
     ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.arc(nutPx + fullPx * 0.5, centerY, auraR * (1 + maxEnergy * 0.25), 0, Math.PI * 2);
+    ctx.arc(nutPx + fullPx * 0.5, centerY, auraR * (1 + maxEnergy * 0.22), 0, Math.PI * 2);
     ctx.fill();
 
-    // Main fretboard panel
+    // Main fretboard container
     const boardGrad = ctx.createLinearGradient(nutPx, boardTop, nutPx, boardBottom);
-    boardGrad.addColorStop(0, cameraActive ? 'rgba(18, 26, 46, 0.56)' : 'rgba(26, 36, 58, 0.72)');
-    boardGrad.addColorStop(0.5, cameraActive ? 'rgba(11, 17, 32, 0.66)' : 'rgba(14, 21, 36, 0.84)');
-    boardGrad.addColorStop(1, cameraActive ? 'rgba(18, 26, 46, 0.56)' : 'rgba(26, 36, 58, 0.72)');
+    boardGrad.addColorStop(0, cameraActive ? 'rgba(15, 22, 40, 0.58)' : 'rgba(20, 29, 48, 0.78)');
+    boardGrad.addColorStop(0.5, cameraActive ? 'rgba(10, 15, 28, 0.68)' : 'rgba(12, 18, 32, 0.88)');
+    boardGrad.addColorStop(1, cameraActive ? 'rgba(15, 22, 40, 0.58)' : 'rgba(20, 29, 48, 0.78)');
     ctx.fillStyle = boardGrad;
-    roundRectPath(ctx, nutPx - 16, boardTop, fullPx + 32, boardH, 18);
+    roundRectPath(ctx, nutPx - 14, boardTop, fullPx + 28, boardH, 16);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(180, 206, 250, 0.2)';
-    ctx.lineWidth = 1.25;
+
+    // 2. Alternating vertical fret color columns (warm amber-slate <-> cool teal-glass)
+    const frets = buildFretMarkers(selected.base, selected.config.minLengthRatio, selected.config.maxLengthRatio);
+    ctx.save();
+    roundRectPath(ctx, nutPx, boardTop + 2, fullPx, boardH - 4, 12);
+    ctx.clip();
+
+    for (let i = 0; i < frets.length; i += 1) {
+      const fCurr = frets[i];
+      const fNext = frets[i + 1];
+      const xRight = nutPx + fullPx * fCurr.ratio;
+      const xLeft = fNext ? nutPx + fullPx * fNext.ratio : nutPx;
+      const colW = Math.max(0, xRight - xLeft);
+      if (colW < 1) continue;
+
+      const isCurrentCol = fCurr.midi === selPitch.midi;
+      if (isCurrentCol) {
+        ctx.fillStyle = `hsla(${fCurr.hue}, 82%, 62%, ${cameraActive ? 0.14 : 0.18})`;
+      } else if (i % 2 === 0) {
+        // Warm subtle slate-gold tint
+        ctx.fillStyle = cameraActive ? 'rgba(244, 199, 123, 0.055)' : 'rgba(244, 199, 123, 0.075)';
+      } else {
+        // Cool subtle teal-blue tint
+        ctx.fillStyle = cameraActive ? 'rgba(110, 212, 232, 0.055)' : 'rgba(110, 212, 232, 0.078)';
+      }
+      ctx.fillRect(xLeft, boardTop + 2, colW, boardH - 4);
+    }
+
+    // Subtle alternating horizontal string lanes for instant eye-tracking up to 9 strings
+    if (count >= 2) {
+      const stripH = Math.max(18, lanePx * 0.92);
+      for (let idx = 0; idx < count; idx += 1) {
+        const yPx = strings[idx].getGeometry().y * h;
+        const isEven = idx % 2 === 0;
+        ctx.fillStyle = isEven ? 'rgba(255, 255, 255, 0.032)' : 'rgba(4, 10, 22, 0.14)';
+        ctx.fillRect(nutPx, yPx - stripH * 0.5, fullPx, stripH);
+      }
+    }
+    ctx.restore();
+
+    // Crisp outer border around the fretboard
+    ctx.strokeStyle = draggingBoard ? '#9ff2cb' : 'rgba(180, 206, 250, 0.24)';
+    ctx.lineWidth = draggingBoard ? 2 : 1.2;
+    roundRectPath(ctx, nutPx - 14, boardTop, fullPx + 28, boardH, 16);
     ctx.stroke();
 
-    // 2. Shared fret tick markers aligned to the SELECTED string's open pitch
-    const frets = buildFretMarkers(selected.base, selected.config.minLengthRatio, selected.config.maxLengthRatio);
+    // 3. Slim vertical fret tick lines & scale note labels
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     for (const fret of frets) {
       const fx = nutPx + fullPx * fret.ratio;
       const isCurrent = fret.midi === selPitch.midi;
       ctx.strokeStyle = isCurrent
-        ? `hsla(${fret.hue}, 92%, 72%, 0.75)`
+        ? `hsla(${fret.hue}, 92%, 72%, 0.82)`
         : fret.isKeyAnchor
-          ? 'rgba(226, 238, 255, 0.34)'
+          ? 'rgba(232, 242, 255, 0.36)'
           : fret.isNatural
-            ? 'rgba(196, 214, 245, 0.16)'
-            : 'rgba(160, 180, 210, 0.08)';
-      ctx.lineWidth = isCurrent ? 2.2 : fret.isKeyAnchor ? 1.4 : 1;
+            ? 'rgba(196, 214, 245, 0.18)'
+            : 'rgba(160, 180, 210, 0.10)';
+      ctx.lineWidth = isCurrent ? 1.8 : fret.isKeyAnchor ? 1.15 : 0.75;
       ctx.beginPath();
-      ctx.moveTo(fx, boardTop + 6);
-      ctx.lineTo(fx, boardBottom - 6);
+      ctx.moveTo(fx, boardTop + 4);
+      ctx.lineTo(fx, boardBottom - 4);
       ctx.stroke();
 
       const showLabel = w < 640
@@ -152,40 +208,50 @@ export class StringStageRenderer {
         : (fret.isKeyAnchor || fret.isNatural || isCurrent);
 
       if (showLabel && h >= 460) {
-        ctx.font = `${isCurrent ? '700' : '600'} ${isCurrent ? (w < 640 ? 11.5 : 13.5) : (w < 640 ? 9.5 : 11)}px system-ui, -apple-system, sans-serif`;
+        ctx.font = `${isCurrent ? '700' : '600'} ${isCurrent ? (w < 640 ? 11 : 12.5) : (w < 640 ? 9 : 10.5)}px system-ui, -apple-system, sans-serif`;
         ctx.fillStyle = isCurrent
           ? `hsl(${fret.hue}, 95%, 80%)`
           : 'rgba(218, 232, 255, 0.65)';
-        ctx.fillText(fret.semitone === 0 || fret.isOctave ? fret.label : fret.name, fx, boardBottom + 10);
+        ctx.fillText(fret.semitone === 0 || fret.isOctave ? fret.label : fret.name, fx, boardBottom + 8);
       }
     }
 
-    // 3. Subtle top cue above the board when idle
-    if (maxEnergy < 0.05 && !rack.isDraggingAnyBridge() && h >= 460) {
-      ctx.save();
-      ctx.font = `600 ${w < 640 ? 10.5 : 12}px system-ui, -apple-system, sans-serif`;
-      ctx.fillStyle = 'rgba(198, 214, 242, 0.56)';
+    // 4. Top-center draggable handle pill to move the entire fretboard up & down
+    const moveW = Math.min(138, Math.max(96, fullPx * 0.18));
+    const moveH = h < 460 ? 20 : 24;
+    const moveX = nutPx + fullPx * 0.5 - moveW / 2;
+    const moveY = boardTop - moveH - 6;
+    this.lastMoveHandleRect = { x: moveX, y: moveY, w: moveW, h: moveH };
+
+    if (h >= 460) {
+      ctx.fillStyle = draggingBoard || hoverMoveHandle ? 'rgba(26, 62, 72, 0.96)' : 'rgba(13, 21, 38, 0.86)';
+      ctx.strokeStyle = draggingBoard || hoverMoveHandle ? '#9ff2cb' : 'rgba(180, 206, 250, 0.30)';
+      ctx.lineWidth = draggingBoard || hoverMoveHandle ? 1.8 : 1;
+      roundRectPath(ctx, moveX, moveY, moveW, moveH, moveH / 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '700 10.5px system-ui, -apple-system, sans-serif';
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      const cue = count > 1
-        ? (cameraActive ? '↕ Sweep across strings to strum · Tap left badge to select' : '↕ Swipe across strings to strum · Tap left badge to edit')
-        : (cameraActive ? '↕ Sweep finger across string to pluck' : '↕ Swipe or click string to pluck');
-      ctx.fillText(cue, nutPx + fullPx * 0.5, boardTop - 12);
-      ctx.restore();
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = draggingBoard || hoverMoveHandle ? '#9ff2cb' : 'rgba(214, 228, 250, 0.78)';
+      ctx.fillText(draggingBoard ? '↕ Moving frets…' : '↕ Move frets', moveX + moveW / 2, moveY + moveH / 2 + 0.5);
     }
 
-    // 4. Shared left brass nut bar
-    const nutGrad = ctx.createLinearGradient(nutPx - 8, boardTop - 6, nutPx + 8, boardBottom + 6);
+    // 5. Shared left brass nut bar
+    const nutGrad = ctx.createLinearGradient(nutPx - 7, boardTop - 4, nutPx + 7, boardBottom + 4);
     nutGrad.addColorStop(0, '#f4d9a6');
     nutGrad.addColorStop(0.5, '#c79e5e');
     nutGrad.addColorStop(1, '#6f532a');
     ctx.fillStyle = nutGrad;
-    roundRectPath(ctx, nutPx - 8, boardTop - 6, 16, boardH + 12, 7);
+    roundRectPath(ctx, nutPx - 7, boardTop - 4, 14, boardH + 8, 6);
     ctx.fill();
 
-    // 5. Render each string row independently
-    const handleRBase = count === 1 ? 22 : count <= 3 ? 17 : count <= 4 ? 15 : 13;
-    const maxAmpPx = Math.min(selected.config.waveBaseAmp * h, count === 1 ? h * 0.052 : Math.max(12, lanePx * 0.36));
+    // 6. Render each string row independently (scales sleekly 1 -> 9 strings)
+    const handleRBase = count === 1 ? 20 : count <= 3 ? 15 : count <= 5 ? 12.5 : count <= 7 ? 10.5 : 9.5;
+    const maxAmpPx = Math.min(selected.config.waveBaseAmp * h, count === 1 ? h * 0.048 : Math.max(8.5, lanePx * 0.34));
+    const badgeW = count >= 7 ? 56 : count >= 5 ? 60 : 68;
+    const badgeH = count === 1 ? 26 : Math.min(24, Math.max(18, lanePx * 0.68));
 
     for (let idx = 0; idx < count; idx += 1) {
       const inst = strings[idx];
@@ -199,7 +265,7 @@ export class StringStageRenderer {
       const yPx = geo.y * h;
       const bridgePx = geo.bridgeX * w;
       const activePx = Math.max(8, bridgePx - nutPx);
-      const gauge = Math.max(1.8, inst.base.gauge * type.gaugeMult * (count >= 5 ? 0.85 : 1.0));
+      const gauge = Math.max(1.6, inst.base.gauge * type.gaugeMult * (count >= 7 ? 0.72 : count >= 5 ? 0.82 : 0.96));
       const strokeColor = type.id === 'acoustic'
         ? `hsl(${pitch.hue}, 88%, 68%)`
         : type.tintHex;
@@ -209,17 +275,18 @@ export class StringStageRenderer {
 
       // Selected lane highlight strip
       if (isSelected && count > 1) {
-        ctx.fillStyle = hexToRgba(type.tintHex, 0.09);
-        roundRectPath(ctx, nutPx + 8, yPx - Math.min(26, lanePx * 0.44), fullPx - 12, Math.min(52, lanePx * 0.88), 10);
+        const selH = Math.min(22, Math.max(16, lanePx * 0.82));
+        ctx.fillStyle = hexToRgba(type.tintHex, 0.14);
+        roundRectPath(ctx, nutPx + 6, yPx - selH * 0.5, fullPx - 10, selH, 8);
         ctx.fill();
       }
 
       // Inactive dead tail right of movable bridge
       if (maxPx - bridgePx > 4) {
         ctx.save();
-        ctx.setLineDash([6, 6]);
+        ctx.setLineDash([5, 5]);
         ctx.strokeStyle = 'rgba(180, 198, 226, 0.22)';
-        ctx.lineWidth = Math.max(1.5, gauge * 0.65);
+        ctx.lineWidth = Math.max(1.3, gauge * 0.62);
         ctx.beginPath();
         ctx.moveTo(bridgePx, yPx);
         ctx.lineTo(maxPx, yPx);
@@ -231,12 +298,12 @@ export class StringStageRenderer {
       for (const r of inst.ripples) {
         const progress = Math.min(1, r.age / r.maxAge);
         const ease = 1 - Math.pow(1 - progress, 3);
-        const radius = 10 + ease * ((count === 1 ? 76 : 44) + r.velocity * (count === 1 ? 66 : 36));
+        const radius = 8 + ease * ((count === 1 ? 72 : 34) + r.velocity * (count === 1 ? 60 : 28));
         const alpha = (1 - progress) * (0.45 + r.velocity * 0.35);
         ctx.strokeStyle = type.id === 'acoustic'
           ? `hsla(${r.hue}, 95%, 74%, ${alpha.toFixed(3)})`
           : hexToRgba(type.tintHex, alpha);
-        ctx.lineWidth = Math.max(1.2, (1 - progress) * (count === 1 ? 4.5 : 3.2));
+        ctx.lineWidth = Math.max(1.1, (1 - progress) * (count === 1 ? 4.2 : 2.8));
         ctx.beginPath();
         ctx.arc(r.x * w, r.y * h, radius, 0, Math.PI * 2);
         ctx.stroke();
@@ -249,7 +316,7 @@ export class StringStageRenderer {
       const p3 = Math.sin(vib.phase * 3.04 - 0.2);
       const harmonic2 = Math.sin(2 * Math.PI * vib.pickPos) * 0.34;
       const harmonic3 = Math.sin(3 * Math.PI * vib.pickPos) * 0.16;
-      const sampleCount = 64;
+      const sampleCount = 56;
 
       const drawWave = (ampScale, style, lineWidth) => {
         ctx.strokeStyle = style;
@@ -272,10 +339,10 @@ export class StringStageRenderer {
       };
 
       if (vib.energy > 0.04) {
-        drawWave(-0.72, hexToRgba(type.tintHex, vib.energy * 0.24), gauge + 5);
-        drawWave(1.0, glowColor, gauge + (isHoverString ? 10 : 7));
+        drawWave(-0.7, hexToRgba(type.tintHex, vib.energy * 0.24), gauge + 4.5);
+        drawWave(1.0, glowColor, gauge + (isHoverString ? 8.5 : 6));
       } else if (isHoverString || (isSelected && count > 1)) {
-        drawWave(0, glowColor, gauge + (isHoverString ? 7 : 4));
+        drawWave(0, glowColor, gauge + (isHoverString ? 6 : 3.5));
       }
 
       const strGrad = ctx.createLinearGradient(nutPx, yPx, bridgePx, yPx);
@@ -283,90 +350,92 @@ export class StringStageRenderer {
       strGrad.addColorStop(0.5, strokeColor);
       strGrad.addColorStop(1, '#fff8ea');
       drawWave(1.0, strGrad, gauge);
-      drawWave(1.0, 'rgba(255, 255, 255, 0.72)', Math.max(1.0, gauge * 0.34));
+      drawWave(1.0, 'rgba(255, 255, 255, 0.72)', Math.max(0.9, gauge * 0.32));
 
-      // Left clickable string selector badge (note + voice type code!)
-      const badgeW = count >= 5 ? 60 : 70;
-      const badgeH = count === 1 ? 30 : Math.min(28, Math.max(22, lanePx * 0.62));
-      const badgeX = nutPx - 14 - badgeW;
+      // Left clickable string selector badge
+      const badgeX = nutPx - 12 - badgeW;
       const badgeY = yPx - badgeH / 2;
       if (badgeX >= 4) {
-        ctx.fillStyle = isSelected ? '#15223d' : 'rgba(11, 18, 34, 0.86)';
+        ctx.fillStyle = isSelected ? '#162442' : 'rgba(11, 18, 34, 0.88)';
         ctx.strokeStyle = isSelected ? strokeColor : 'rgba(176, 202, 248, 0.28)';
-        ctx.lineWidth = isSelected ? 2 : 1;
+        ctx.lineWidth = isSelected ? 1.8 : 1;
         roundRectPath(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
         ctx.fill();
         ctx.stroke();
 
-        ctx.font = `700 ${count >= 5 ? 10.5 : 11.5}px system-ui, -apple-system, sans-serif`;
+        ctx.font = `700 ${count >= 7 ? 9.5 : count >= 5 ? 10 : 11}px system-ui, -apple-system, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = isSelected ? strokeColor : 'rgba(226, 236, 255, 0.86)';
-        ctx.fillText(`${pitch.label} · ${type.shortLabel}`, badgeX + badgeW / 2, yPx + 0.5);
+        ctx.fillText(`${pitch.label}·${type.shortLabel}`, badgeX + badgeW / 2, yPx + 0.5);
       }
 
-      // Movable right bridge knob
+      // Slimmer right movable bridge knob
       const isGrabbed = inst.draggingBridge;
-      const handleR = isGrabbed ? handleRBase + 4 : isHoverBridge ? handleRBase + 2.5 : handleRBase;
+      const handleR = isGrabbed ? handleRBase + 3.5 : isHoverBridge ? handleRBase + 2 : handleRBase;
       if (isHoverBridge || isGrabbed) {
-        ctx.fillStyle = hexToRgba(type.tintHex, 0.24);
+        ctx.fillStyle = hexToRgba(type.tintHex, 0.25);
         ctx.beginPath();
-        ctx.arc(bridgePx, yPx, handleR + 10, 0, Math.PI * 2);
+        ctx.arc(bridgePx, yPx, handleR + 8, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      const saddleHalfH = count === 1 ? 46 : Math.min(24, lanePx * 0.44);
+      const saddleHalfH = count === 1 ? 34 : Math.max(11, lanePx * 0.44);
       ctx.fillStyle = isGrabbed ? strokeColor : '#e9f1ff';
-      roundRectPath(ctx, bridgePx - 4, yPx - saddleHalfH, 8, saddleHalfH * 2, 4);
+      roundRectPath(ctx, bridgePx - 3, yPx - saddleHalfH, 6, saddleHalfH * 2, 3);
       ctx.fill();
 
       ctx.fillStyle = isGrabbed ? strokeColor : '#111b30';
       ctx.strokeStyle = isGrabbed ? '#ffffff' : strokeColor;
-      ctx.lineWidth = isGrabbed ? 3 : 2.5;
+      ctx.lineWidth = isGrabbed ? 2.6 : 2;
       ctx.beginPath();
       ctx.arc(bridgePx, yPx, handleR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      const arrow = count === 1 ? 8 : 5.5;
-      ctx.strokeStyle = isGrabbed ? '#0a1220' : '#f4f8ff';
-      ctx.lineWidth = count === 1 ? 2.4 : 2;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(bridgePx - arrow, yPx);
-      ctx.lineTo(bridgePx - arrow * 0.4, yPx - arrow * 0.55);
-      ctx.moveTo(bridgePx - arrow, yPx);
-      ctx.lineTo(bridgePx - arrow * 0.4, yPx + arrow * 0.55);
-      ctx.moveTo(bridgePx + arrow, yPx);
-      ctx.lineTo(bridgePx + arrow * 0.4, yPx - arrow * 0.55);
-      ctx.moveTo(bridgePx + arrow, yPx);
-      ctx.lineTo(bridgePx + arrow * 0.4, yPx + arrow * 0.55);
-      ctx.stroke();
+      if (count <= 7 || isGrabbed || isHoverBridge) {
+        const arrow = count === 1 ? 7 : count <= 4 ? 5 : 4;
+        ctx.strokeStyle = isGrabbed ? '#0a1220' : '#f4f8ff';
+        ctx.lineWidth = count === 1 ? 2.2 : 1.7;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(bridgePx - arrow, yPx);
+        ctx.lineTo(bridgePx - arrow * 0.35, yPx - arrow * 0.55);
+        ctx.moveTo(bridgePx - arrow, yPx);
+        ctx.lineTo(bridgePx - arrow * 0.35, yPx + arrow * 0.55);
+        ctx.moveTo(bridgePx + arrow, yPx);
+        ctx.lineTo(bridgePx + arrow * 0.35, yPx - arrow * 0.55);
+        ctx.moveTo(bridgePx + arrow, yPx);
+        ctx.lineTo(bridgePx + arrow * 0.35, yPx + arrow * 0.55);
+        ctx.stroke();
+      }
 
-      if (count === 1 || isGrabbed || isHoverBridge) {
-        ctx.font = `700 ${w < 640 ? 10 : 11.5}px system-ui, -apple-system, sans-serif`;
-        ctx.fillStyle = isGrabbed || isHoverBridge ? '#ffffff' : strokeColor;
+      if (isGrabbed || isHoverBridge) {
+        ctx.font = `700 ${w < 640 ? 10 : 11}px system-ui, -apple-system, sans-serif`;
+        ctx.fillStyle = '#ffffff';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
         ctx.fillText(
           isGrabbed ? `${pitch.label} · ${Math.round(pitch.lengthRatio * 100)}%` : 'Drag to tune',
           bridgePx,
-          yPx - saddleHalfH - 8,
+          yPx - saddleHalfH - 6,
         );
       }
     }
 
-    // 6. Pointer / fingertip comet trails
-    for (const list of this.trails.values()) {
+    // 7. Color-coded pointer / fingertip comet trails (Left hand mint, Right hand gold)
+    for (const entry of this.trails.values()) {
+      const list = entry.points;
       if (list.length < 2) continue;
+      const trailHex = entry.color || '#9ff2cb';
       for (let i = 1; i < list.length; i += 1) {
         const a = list[i - 1];
         const b = list[i];
         const age = Math.min(1, (nowMs - b.t) / 220);
         const alpha = (1 - age) * 0.65;
-        ctx.strokeStyle = `hsla(${selPitch.hue}, 95%, 78%, ${alpha.toFixed(3)})`;
-        ctx.lineWidth = Math.max(1.5, (1 - age) * 6.5);
+        ctx.strokeStyle = hexToRgba(trailHex, alpha);
+        ctx.lineWidth = Math.max(1.4, (1 - age) * 5.8);
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(a.x * w, a.y * h);
@@ -375,12 +444,13 @@ export class StringStageRenderer {
       }
     }
 
-    // 7. Hand skeletons & pinch rings in Camera mode
+    // 8. Hand skeletons & independent multi-finger pluck orbs in Camera mode
     if (cameraActive && hands.length > 0) {
       for (const hand of hands) {
         const pts = hand.landmarks;
-        ctx.strokeStyle = 'rgba(195, 224, 255, 0.28)';
-        ctx.lineWidth = 1.6;
+        const handColor = hand.id === 'left' ? '#7ef7d4' : '#ffbd73';
+        ctx.strokeStyle = hexToRgba(handColor, 0.25);
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
         for (const [i, j] of HAND_CONNECTIONS) {
           ctx.moveTo(pts[i].x * w, pts[i].y * h);
@@ -388,25 +458,29 @@ export class StringStageRenderer {
         }
         ctx.stroke();
 
-        ctx.fillStyle = hand.pinching ? '#9ff2cb' : '#ffffff';
-        ctx.strokeStyle = hand.pinching ? '#ffffff' : '#9ff2cb';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.arc(hand.tip.x * w, hand.tip.y * h, hand.pinching ? 10 : 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
         if (hand.pinch) {
-          ctx.strokeStyle = '#9ff2cb';
-          ctx.lineWidth = 3;
+          ctx.strokeStyle = handColor;
+          ctx.lineWidth = 2.8;
           ctx.beginPath();
-          ctx.arc(hand.pinch.x * w, hand.pinch.y * h, 19, 0, Math.PI * 2);
+          ctx.arc(hand.pinch.x * w, hand.pinch.y * h, 18, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
+
+      for (const tip of pluckTips) {
+        const orbColor = tip.handId === 'left' ? '#7ef7d4' : '#ffbd73';
+        const r = tip.finger === 'middle' ? 6.5 : (tip.pinching ? 10 : 8.5);
+        ctx.fillStyle = tip.pinching ? orbColor : '#ffffff';
+        ctx.strokeStyle = tip.pinching ? '#ffffff' : orbColor;
+        ctx.lineWidth = tip.finger === 'middle' ? 2 : 2.6;
+        ctx.beginPath();
+        ctx.arc(tip.x * w, tip.y * h, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
-    // 8. Circular dwell-to-click ring on UI buttons
+    // 9. Circular dwell-to-click ring on UI buttons
     if (cameraActive && cursor?.visible && dwell && dwell.progress > 0.02) {
       const cx = cursor.x * w;
       const cy = cursor.y * h;

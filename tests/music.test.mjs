@@ -24,9 +24,9 @@ test('shorter string produces the C, C♯, D, D♯ progression from the brief', 
 });
 
 test('all base string presets map cleanly to audible speaker frequencies', () => {
-  assert.equal(BASE_STRINGS.length, 9);
+  assert.equal(BASE_STRINGS.length, 11);
   for (const s of BASE_STRINGS) {
-    assert.ok(s.freq >= 90 && s.freq <= 360, `${s.id} freq out of warm range`);
+    assert.ok(s.freq >= 90 && s.freq <= 460, `${s.id} freq out of warm range`);
     assert.ok(Math.abs(midiToFreq(s.midi) - s.freq) < 0.05);
     assert.ok(Math.abs(freqToMidi(s.freq) - s.midi) < 0.01);
   }
@@ -57,5 +57,5 @@ test('detectChord recognizes major, minor, and maj7 chords from played MIDI note
   assert.equal(detectChord([48, 52, 55, 59])?.label, 'C maj7');
   assert.equal(detectChord([48, 52]), null);
   assert.equal(STRING_TYPES.length, 5);
-  assert.equal(new Set(DEFAULT_ADD_SEQUENCE).size, 6);
+  assert.equal(new Set(DEFAULT_ADD_SEQUENCE).size, 9);
 });

@@ -309,18 +309,22 @@ export class StringInstrument {
 }
 
 /**
- * Multi-string instrument rack (1 to 6 independently tunable strings, each
- * with its own chosen string type: acoustic, nylon, electric, bass, harp).
+ * Multi-string instrument rack (1 to 9 independently tunable strings, each
+ * with its own chosen string type: acoustic, nylon, electric, bass, harp),
+ * movable fretboard vertical offset, and multi-finger guard.
  */
 export class MultiStringRack {
-  constructor(config = defaultSettings, { maxStrings = 6 } = {}) {
+  constructor(config = defaultSettings, { maxStrings = config.maxStrings ?? 9 } = {}) {
     this.config = config;
     this.maxStrings = maxStrings;
     this.nextSeq = 1;
     this.strings = [];
     this.selectedId = null;
     this.defaultType = 'acoustic';
+    this.verticalOffset = 0;
+    this.compactHeight = false;
     this.recentPlucks = []; // [{ midi, timestampMs }] for live chord detection
+    this.lastStringPluckMeta = new Map(); // stringId -> { timestampMs, x, handKey }
     this.reset();
   }
 
@@ -333,7 +337,9 @@ export class MultiStringRack {
     this.nextSeq = 1;
     this.strings = [];
     this.recentPlucks = [];
+    this.lastStringPluckMeta.clear();
     this.defaultType = 'acoustic';
+    this.verticalOffset = 0;
     const first = new StringInstrument(this.config, {
       id: `s${this.nextSeq++}`,
       baseId: this.config.defaultBaseId ?? 'C3',
@@ -341,29 +347,57 @@ export class MultiStringRack {
     });
     this.strings.push(first);
     this.selectedId = first.id;
-    this.layoutStrings();
+    this.layoutStrings({ compactHeight: this.compactHeight });
   }
 
-  /** Evenly distribute 1..6 strings inside the comfortable TV/camera reach band. */
+  getVerticalBounds() {
+    const n = this.strings.length;
+    const maxOff = this.config.maxBoardOffsetY ?? 0.13;
+    if (this.compactHeight) {
+      return { min: -0.055, max: 0.055 };
+    }
+    const slack = n >= 8 ? 0.085 : n >= 6 ? 0.105 : maxOff;
+    return { min: -slack, max: slack };
+  }
+
+  setVerticalOffset(nextOffset) {
+    const { min, max } = this.getVerticalBounds();
+    this.verticalOffset = clamp(nextOffset, min, max);
+    this.layoutStrings({ compactHeight: this.compactHeight });
+    return this.verticalOffset;
+  }
+
+  nudgeVerticalOffset(delta) {
+    return this.setVerticalOffset(this.verticalOffset + delta);
+  }
+
+  /** Evenly distribute 1..9 strings inside the comfortable TV/camera reach band. */
   layoutStrings({ compactHeight = false } = {}) {
     this.compactHeight = Boolean(compactHeight);
     const n = this.strings.length;
+    const bounds = this.getVerticalBounds();
+    this.verticalOffset = clamp(this.verticalOffset, bounds.min, bounds.max);
+    const offset = this.verticalOffset;
+
     if (n === 1) {
-      this.strings[0].setY(compactHeight ? 0.49 : this.config.stringY);
+      const base = compactHeight ? 0.49 : this.config.stringY;
+      this.strings[0].setY(clamp(base + offset, 0.24, 0.78));
       return;
     }
+
+    let topY;
+    let bottomY;
     if (compactHeight) {
-      const topY = n === 2 ? 0.38 : n === 3 ? 0.35 : n === 4 ? 0.33 : 0.31;
-      const bottomY = n === 2 ? 0.56 : n === 3 ? 0.60 : n === 4 ? 0.63 : 0.66;
-      const step = (bottomY - topY) / (n - 1);
-      for (let i = 0; i < n; i += 1) this.strings[i].setY(topY + i * step);
-      return;
+      topY = n <= 3 ? 0.35 : n <= 6 ? 0.31 : 0.29;
+      bottomY = n <= 3 ? 0.60 : n <= 6 ? 0.65 : 0.68;
+    } else {
+      topY = n === 2 ? 0.45 : n === 3 ? 0.41 : n === 4 ? 0.38 : n === 5 ? 0.36 : n === 6 ? 0.34 : n <= 8 ? 0.32 : 0.305;
+      bottomY = n === 2 ? 0.62 : n === 3 ? 0.66 : n === 4 ? 0.70 : n === 5 ? 0.72 : n === 6 ? 0.74 : n <= 8 ? 0.755 : 0.768;
     }
-    const topY = n === 2 ? 0.45 : n === 3 ? 0.41 : n === 4 ? 0.39 : n === 5 ? 0.36 : 0.35;
-    const bottomY = n === 2 ? 0.62 : n === 3 ? 0.67 : n === 4 ? 0.71 : n === 5 ? 0.73 : 0.75;
+
     const step = (bottomY - topY) / (n - 1);
     for (let i = 0; i < n; i += 1) {
-      this.strings[i].setY(topY + i * step);
+      this.strings[i].setY(clamp(topY + i * step + offset, 0.22, 0.82));
     }
   }
 
@@ -433,7 +467,8 @@ export class MultiStringRack {
   }
 
   findBridgeHit(point, aspect = 16 / 9) {
-    const radiusScale = this.strings.length >= 4 ? 0.62 : this.strings.length >= 2 ? 0.8 : 1.0;
+    const n = this.strings.length;
+    const radiusScale = n >= 7 ? 0.44 : n >= 5 ? 0.56 : n >= 4 ? 0.62 : n >= 2 ? 0.8 : 1.0;
     let best = null;
     let bestDist = Infinity;
     for (const s of this.strings) {
@@ -456,12 +491,28 @@ export class MultiStringRack {
     return this.strings.some((s) => s.draggingBridge);
   }
 
-  updatePointer(pointerId, point, timestampMs, { locked = false } = {}) {
+  updatePointer(pointerId, point, timestampMs, { locked = false, handKey = null } = {}) {
     const rearm = Math.min(this.config.rearmDistance, this.getLaneSpacing() * 0.42);
+    const pairMs = this.config.sameStringPairGuardMs ?? 32;
+    const pairX = this.config.sameStringPairGuardX ?? 0.048;
     const events = [];
     for (const s of this.strings) {
       const ev = s.updatePointer(pointerId, point, timestampMs, { locked, rearmDistance: rearm });
       if (ev) {
+        // Prevent two close fingers on the SAME hand from double-firing the exact same spot.
+        const prevMeta = this.lastStringPluckMeta.get(s.id);
+        const isSameSpotPair = Boolean(
+          handKey &&
+          prevMeta &&
+          prevMeta.handKey === handKey &&
+          prevMeta.pointerId !== pointerId &&
+          timestampMs - prevMeta.timestampMs < pairMs &&
+          Math.abs(ev.x - prevMeta.x) < pairX,
+        );
+        if (isSameSpotPair) {
+          continue;
+        }
+        this.lastStringPluckMeta.set(s.id, { timestampMs, x: ev.x, handKey, pointerId });
         this.recordPluckForChord(ev);
         events.push(ev);
       }

@@ -89,7 +89,7 @@ test('vibration energy and ripples decay cleanly to rest', () => {
   assert.equal(inst.ripples.length, 0);
 });
 
-test('MultiStringRack adds up to 6 mixed-type strings, removes down to 1, and strums cleanly', async () => {
+test('MultiStringRack adds up to 9 mixed-type strings, removes down to 1, and strums cleanly', async () => {
   const { MultiStringRack } = await import('../src/strings.mjs');
   const rack = new MultiStringRack();
   assert.equal(rack.strings.length, 1);
@@ -109,16 +109,66 @@ test('MultiStringRack adds up to 6 mixed-type strings, removes down to 1, and st
   assert.equal(plucks.length, 4, `Expected 4 strummed plucks, got ${plucks.length}`);
   assert.equal(rack.getRecentChord(t)?.label, 'C maj7');
 
-  // Cannot exceed 6 strings
-  rack.addString({ stringType: 'bass' });
-  rack.addString({ stringType: 'acoustic' });
+  // Can expand up to 9 strings, and not beyond 9.
+  for (let i = 0; i < 5; i += 1) {
+    assert.ok(rack.addString({ stringType: i % 2 === 0 ? 'bass' : 'acoustic' }));
+  }
+  assert.equal(rack.strings.length, 9);
   assert.equal(rack.addString({ stringType: 'harp' }), null);
-  assert.equal(rack.strings.length, 6);
 
   // Removing works down to 1 string minimum
   while (rack.removeString()) { /* remove all extras */ }
   assert.equal(rack.strings.length, 1);
   assert.equal(rack.removeString(), false);
+});
+
+test('MultiStringRack moves frets up and down within safe vertical bounds', async () => {
+  const { MultiStringRack } = await import('../src/strings.mjs');
+  const rack = new MultiStringRack();
+  for (let i = 0; i < 8; i += 1) rack.addString();
+  const baseFirstY = rack.strings[0].getGeometry().y;
+
+  rack.nudgeVerticalOffset(-0.04);
+  assert.ok(rack.strings[0].getGeometry().y < baseFirstY);
+
+  rack.setVerticalOffset(-1.0);
+  const clampedMin = rack.verticalOffset;
+  assert.ok(clampedMin > -0.15 && rack.strings[0].getGeometry().y >= 0.22);
+
+  rack.setVerticalOffset(1.0);
+  const clampedMax = rack.verticalOffset;
+  assert.ok(clampedMax < 0.15 && rack.strings[8].getGeometry().y <= 0.86);
+});
+
+test('two independent fingers pluck different strings simultaneously at different velocities', async () => {
+  const { MultiStringRack } = await import('../src/strings.mjs');
+  const rack = new MultiStringRack();
+  rack.addString({ stringType: 'electric' });
+  rack.addString({ stringType: 'harp' });
+  const y0 = rack.strings[0].getGeometry().y;
+  const y2 = rack.strings[2].getGeometry().y;
+
+  // Prime both hands independently over separate strings
+  rack.updatePointer('hand-left', { x: 0.30, y: y0 - 0.06 }, 0, { handKey: 'left' });
+  rack.updatePointer('hand-right', { x: 0.65, y: y2 - 0.06 }, 0, { handKey: 'right' });
+
+  // Left plucks gently on String 1; Right plucks hard on String 3 at the exact same moment!
+  const leftEv = rack.updatePointer('hand-left', { x: 0.30, y: y0 + 0.02 }, 75, { handKey: 'left' });
+  const rightEv = rack.updatePointer('hand-right', { x: 0.65, y: y2 + 0.08 }, 75, { handKey: 'right' });
+
+  assert.equal(leftEv.length, 1);
+  assert.equal(rightEv.length, 1);
+  assert.notEqual(leftEv[0].stringId, rightEv[0].stringId);
+  assert.ok(rightEv[0].velocity > leftEv[0].velocity);
+
+  // Two close fingers on the SAME hand at the exact same spot should not double-trigger
+  const y1 = rack.strings[1].getGeometry().y;
+  rack.updatePointer('hand-r-idx', { x: 0.50, y: y1 - 0.06 }, 200, { handKey: 'right' });
+  rack.updatePointer('hand-r-mid', { x: 0.51, y: y1 - 0.06 }, 200, { handKey: 'right' });
+  const idxHit = rack.updatePointer('hand-r-idx', { x: 0.50, y: y1 + 0.04 }, 250, { handKey: 'right' });
+  const midDup = rack.updatePointer('hand-r-mid', { x: 0.51, y: y1 + 0.04 }, 260, { handKey: 'right' });
+  assert.equal(idxHit.length, 1);
+  assert.equal(midDup.length, 0);
 });
 
 test('MultiStringRack lets users change string type independently without mutating other strings', async () => {

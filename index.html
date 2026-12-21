@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Air Guitar v1 — interactive single-string instrument with touch, keyboard, and calibrated hand-gesture controls.">
+  <title>Air Guitar</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- Full-viewport interactive stage -->
+  <div class="stage" id="stage">
+    <video id="video" muted playsinline hidden></video>
+    <canvas id="stage-canvas" role="img" aria-label="Interactive adjustable guitar string"></canvas>
+  </div>
+
+  <!-- Minimal floating top HUD -->
+  <header class="hud-top">
+    <div class="hud-brand">
+      <h1>Air Guitar</h1>
+      <div class="gesture-strip" id="gesture-strip" hidden aria-label="Gesture hints">
+        <span>☝ Pluck</span>
+        <span>👌 Slide bridge</span>
+        <span id="dwell-hint-chip">◎ Hold 2s</span>
+      </div>
+      <p id="feedback" class="hud-status" role="status">Tap Enable sound, then swipe the string!</p>
+    </div>
+
+    <div class="hud-actions">
+      <div class="pill-group" role="group" aria-label="Interaction mode">
+        <button id="mode-touch" type="button" class="hud-btn active" aria-pressed="true">Touch</button>
+        <button id="mode-camera" type="button" class="hud-btn" aria-pressed="false">Camera</button>
+      </div>
+      <button id="tablet-toggle" type="button" class="hud-btn" aria-pressed="false" hidden>Tablet / TV</button>
+      <button id="sound-toggle" type="button" class="hud-btn sound-cta" aria-pressed="false">🔇 Enable sound</button>
+      <button id="reset-btn" type="button" class="hud-btn" title="Reset string (R)">Reset</button>
+      <button id="fullscreen-btn" type="button" class="hud-btn icon-only" title="Toggle fullscreen" aria-label="Toggle fullscreen">⛶</button>
+    </div>
+  </header>
+
+  <!-- Big TV-readable live note readout -->
+  <section class="note-hud" id="note-hud" aria-label="Current note readout">
+    <div class="note-card" id="note-card">
+      <div class="note-main">
+        <span class="note-letter" id="note-letter">C3</span>
+        <span class="note-flat" id="note-flat" hidden></span>
+      </div>
+      <div class="note-stats">
+        <span class="stat-pill" id="note-freq">130.8 Hz</span>
+        <span class="stat-pill" id="note-length">100% length</span>
+        <span class="stat-pill muted" id="note-cents">In tune</span>
+      </div>
+      <div class="strength-wrap" aria-label="Last pluck strength">
+        <span class="strength-label" id="strength-label">Pluck to hear</span>
+        <div class="strength-bar">
+          <div class="strength-fill" id="strength-fill"></div>
+        </div>
+      </div>
+    </div>
+    <p class="sound-hint" id="sound-hint" hidden>Sound is muted — tap <strong>Enable sound</strong> to hear the string.</p>
+  </section>
+
+  <!-- Bottom-docked non-blocking hand calibration bar -->
+  <div class="calibration-overlay" id="calibration-overlay" hidden>
+    <div class="calibration-card" role="dialog" aria-labelledby="cal-title">
+      <div class="cal-top">
+        <h2 id="cal-title">Map your hands</h2>
+        <div class="cal-steps" aria-label="Calibration steps">
+          <span class="cal-step" data-step="open">1. Open</span>
+          <span class="cal-step" data-step="pinch">2. Pinch</span>
+          <span class="cal-step" data-step="span">3. Reach</span>
+        </div>
+      </div>
+      <p id="cal-hint" class="cal-hint">Hold your open hand in view so tracking adapts to your hand size.</p>
+      <div class="cal-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="cal-progress-fill" id="cal-progress-fill"></div>
+      </div>
+      <div class="cal-actions">
+        <button id="btn-preset-child" type="button" class="chip-btn">Child hand</button>
+        <button id="btn-preset-default" type="button" class="chip-btn">Standard</button>
+        <button id="cal-skip" type="button" class="chip-btn">Skip</button>
+        <button id="cal-restart" type="button" class="chip-btn">Restart</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom floating controls dock (single-row, safe-area aware) -->
+  <div class="bottom-controls" id="bottom-controls">
+    <div class="gesture-toolbar" id="gesture-toolbar" hidden>
+      <span class="profile-chip" id="profile-name">Standard hand</span>
+      <div class="dwell-picker" role="group" aria-label="Hold duration to select buttons">
+        <button type="button" class="mini-btn" data-dwell="1500" aria-pressed="false">1.5s</button>
+        <button type="button" class="mini-btn active" data-dwell="2000" aria-pressed="true">2s</button>
+        <button type="button" class="mini-btn" data-dwell="3000" aria-pressed="false">3s</button>
+      </div>
+      <button id="btn-calibrate" type="button" class="chip-btn">Map hands</button>
+      <button id="btn-stop-camera" type="button" class="chip-btn primary">Stop</button>
+    </div>
+
+    <nav class="string-dock" id="string-dock" aria-label="Open string tuning and pluck control">
+      <span class="dock-label">Open string</span>
+      <button type="button" class="preset-btn active" data-base="C3" aria-pressed="true">C3</button>
+      <button type="button" class="preset-btn" data-base="E3" aria-pressed="false">E3</button>
+      <button type="button" class="preset-btn" data-base="G3" aria-pressed="false">G3</button>
+      <button type="button" class="preset-btn" data-base="A3" aria-pressed="false">A3</button>
+      <button type="button" class="preset-btn" data-base="C4" aria-pressed="false">C4</button>
+      <span class="dock-divider" aria-hidden="true"></span>
+      <button id="pluck-btn" type="button" class="pluck-btn" title="Pluck string (Space)">Pluck ♪</button>
+    </nav>
+  </div>
+
+  <script type="module" src="./src/app.mjs"></script>
+</body>
+</html>

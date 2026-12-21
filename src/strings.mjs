@@ -323,6 +323,7 @@ export class MultiStringRack {
     this.defaultType = 'acoustic';
     this.verticalOffset = 0;
     this.compactHeight = false;
+    this.customPositions = new Map(); // stringId -> normalized Y (for free individual vertical drag)
     this.recentPlucks = []; // [{ midi, timestampMs }] for live chord detection
     this.lastStringPluckMeta = new Map(); // stringId -> { timestampMs, x, handKey }
     this.reset();
@@ -338,6 +339,7 @@ export class MultiStringRack {
     this.strings = [];
     this.recentPlucks = [];
     this.lastStringPluckMeta.clear();
+    this.customPositions.clear();
     this.defaultType = 'acoustic';
     this.verticalOffset = 0;
     const first = new StringInstrument(this.config, {
@@ -348,6 +350,25 @@ export class MultiStringRack {
     this.strings.push(first);
     this.selectedId = first.id;
     this.layoutStrings({ compactHeight: this.compactHeight });
+  }
+
+  getStringYBounds() {
+    if (this.compactHeight) {
+      return { min: 0.25, max: 0.70 };
+    }
+    return { min: 0.23, max: 0.79 };
+  }
+
+  /** Directly position an individual string anywhere vertically (pinch-hold or drag). */
+  setStringY(id, nextY) {
+    const inst = this.strings.find((s) => s.id === id);
+    if (!inst) return null;
+    const { min, max } = this.getStringYBounds();
+    const clamped = clamp(nextY, min, max);
+    this.customPositions.set(id, clamped);
+    inst.setY(clamped);
+    this.selectedId = id;
+    return clamped;
   }
 
   getVerticalBounds() {
@@ -371,17 +392,20 @@ export class MultiStringRack {
     return this.setVerticalOffset(this.verticalOffset + delta);
   }
 
-  /** Evenly distribute 1..9 strings inside the comfortable TV/camera reach band. */
-  layoutStrings({ compactHeight = false } = {}) {
+  /** Evenly distribute 1..9 strings inside the comfortable TV/camera reach band, preserving custom-dragged Y positions. */
+  layoutStrings({ compactHeight = false, clearCustom = false } = {}) {
     this.compactHeight = Boolean(compactHeight);
+    if (clearCustom) this.customPositions.clear();
     const n = this.strings.length;
     const bounds = this.getVerticalBounds();
     this.verticalOffset = clamp(this.verticalOffset, bounds.min, bounds.max);
     const offset = this.verticalOffset;
+    const yBounds = this.getStringYBounds();
 
     if (n === 1) {
+      const custom = this.customPositions.get(this.strings[0].id);
       const base = compactHeight ? 0.49 : this.config.stringY;
-      this.strings[0].setY(clamp(base + offset, 0.24, 0.78));
+      this.strings[0].setY(clamp(custom ?? (base + offset), yBounds.min, yBounds.max));
       return;
     }
 
@@ -397,7 +421,9 @@ export class MultiStringRack {
 
     const step = (bottomY - topY) / (n - 1);
     for (let i = 0; i < n; i += 1) {
-      this.strings[i].setY(clamp(topY + i * step + offset, 0.22, 0.82));
+      const s = this.strings[i];
+      const custom = this.customPositions.get(s.id);
+      s.setY(clamp(custom ?? (topY + i * step + offset), yBounds.min, yBounds.max));
     }
   }
 
@@ -425,6 +451,7 @@ export class MultiStringRack {
     const idx = this.strings.findIndex((s) => s.id === id);
     if (idx === -1) return false;
     if (this.strings.length === 1) {
+      this.customPositions.delete(id);
       const prev = this.verticalOffset;
       this.nudgeVerticalOffset(direction < 0 ? -0.04 : 0.04);
       return this.verticalOffset !== prev;
@@ -434,9 +461,31 @@ export class MultiStringRack {
     const temp = this.strings[idx];
     this.strings[idx] = this.strings[targetIdx];
     this.strings[targetIdx] = temp;
+    this.customPositions.delete(id);
+    this.customPositions.delete(temp.id);
     this.selectedId = id;
     this.layoutStrings({ compactHeight: this.compactHeight });
     return true;
+  }
+
+  /**
+   * Generous left-side pinch/drag target for moving an individual string up or down.
+   * Covers from the left screen edge through the left nut anchor so mid-air pinches grab easily.
+   */
+  findLeftHandleHit(point) {
+    const nutX = this.config.stringLeftX;
+    if (point.x > nutX + 0.045) return null;
+    const maxDy = this.strings.length >= 7 ? 0.036 : this.strings.length >= 4 ? 0.048 : 0.068;
+    let best = null;
+    let bestDy = maxDy;
+    for (const s of this.strings) {
+      const dy = Math.abs(point.y - s.getGeometry().y);
+      if (dy < bestDy) {
+        bestDy = dy;
+        best = s;
+      }
+    }
+    return best;
   }
 
   addString({ stringType = this.defaultType, baseId = null } = {}) {
@@ -470,6 +519,7 @@ export class MultiStringRack {
     const idx = this.strings.findIndex((s) => s.id === targetId);
     if (idx === -1) return false;
     this.strings.splice(idx, 1);
+    this.customPositions.delete(targetId);
     if (this.selectedId === targetId) {
       this.selectedId = this.strings[Math.max(0, idx - 1)].id;
     }

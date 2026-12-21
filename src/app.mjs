@@ -97,6 +97,7 @@ let hoverBridgeId = null;
 let hoverStringId = null;
 let hoverMoveHandle = false;
 let boardDragState = null; // { pointerId, startY, startOffset }
+let stringDragState = null; // { pointerId, stringId, startY, startStringY, moved }
 let activeTouchDragIds = new Map(); // pointerId -> 'bridge' | 'pluck' | 'move-board'
 let rafId = null;
 let lastFrameMs = performance.now();
@@ -172,13 +173,50 @@ function syncStringRailControls() {
           requestRender();
         }
       });
-      row.querySelector('.row-select-btn').addEventListener('click', () => {
+      const selBtn = row.querySelector('.row-select-btn');
+      selBtn.addEventListener('pointerdown', (event) => {
         const id = row.dataset.stringId;
         const target = rack.selectString(id);
-        updatePitchUi(target);
-        setStatus(`Selected String ${rack.strings.indexOf(target) + 1} (${target.getPitch().label} · ${target.stringType.label}).`);
-        requestRender();
+        updatePitchUi(target, { syncRail: false });
+        selBtn.setPointerCapture?.(event.pointerId);
+        stringDragState = {
+          pointerId: `dom-${event.pointerId}`,
+          stringId: id,
+          startY: event.clientY / Math.max(1, window.innerHeight),
+          startStringY: target.getGeometry().y,
+          moved: false,
+        };
+        selBtn.classList.add('dragging');
+        event.stopPropagation();
       });
+      selBtn.addEventListener('pointermove', (event) => {
+        if (!stringDragState || stringDragState.pointerId !== `dom-${event.pointerId}`) return;
+        const currY = event.clientY / Math.max(1, window.innerHeight);
+        const deltaY = currY - stringDragState.startY;
+        if (Math.abs(deltaY) > 0.006) stringDragState.moved = true;
+        if (stringDragState.moved) {
+          rack.setStringY(stringDragState.stringId, stringDragState.startStringY + deltaY);
+          syncStringRailControls();
+          setStatus(`Moved ${rack.getSelected().getPitch().label} string — release to drop.`);
+          requestRender();
+        }
+        event.stopPropagation();
+      });
+      const finishDomDrag = (event) => {
+        if (!stringDragState || stringDragState.pointerId !== `dom-${event.pointerId}`) return;
+        const wasMoved = stringDragState.moved;
+        const target = rack.getSelected();
+        stringDragState = null;
+        selBtn.classList.remove('dragging');
+        updatePitchUi(target);
+        setStatus(wasMoved
+          ? `Placed ${target.getPitch().label} string.`
+          : `Selected String ${rack.strings.indexOf(target) + 1} (${target.getPitch().label} · ${target.stringType.label}).`);
+        requestRender();
+        event.stopPropagation();
+      };
+      selBtn.addEventListener('pointerup', finishDomDrag);
+      selBtn.addEventListener('pointercancel', finishDomDrag);
 
       railControlsEl.appendChild(row);
     }
@@ -197,10 +235,12 @@ function syncStringRailControls() {
     upBtn.setAttribute('aria-label', count === 1 ? 'Move string up' : `Move string ${i + 1} up`);
     downBtn.setAttribute('aria-label', count === 1 ? 'Move string down' : `Move string ${i + 1} down`);
 
-    selBtn.textContent = `${pitch.label}·${type.shortLabel}`;
+    selBtn.textContent = `⋮ ${pitch.label}·${type.shortLabel}`;
     selBtn.classList.toggle('selected', isSel);
+    selBtn.classList.toggle('dragging', stringDragState?.stringId === inst.id);
     selBtn.setAttribute('aria-pressed', String(isSel));
-    selBtn.setAttribute('aria-label', `Select string ${i + 1}: ${pitch.label} ${type.label}`);
+    selBtn.setAttribute('title', 'Pinch & hold or drag up/down to move this string');
+    selBtn.setAttribute('aria-label', `Drag or select string ${i + 1}: ${pitch.label} ${type.label}`);
   }
   invalidateDwellRects();
 }
@@ -778,6 +818,7 @@ function stopCameraMode() {
   lastPluckTips = [];
   lastCursor = null;
   boardDragState = null;
+  stringDragState = null;
   detectBusy = false;
   invalidateDwellRects();
   clearDwell();
@@ -975,7 +1016,40 @@ function tick(nowMs) {
               const handColor = tip.handId === 'left' ? '#7ef7d4' : '#ffbd73';
               renderer.addTrailPoint(tip.id, tip.x, tip.y, nowMs, handColor);
 
-              // Allow pinching the top-center handle pill to move the entire fretboard vertically
+              // Priority 1: Pinch & hold ANY individual string's left handle to glide that string up/down!
+              if (tip.pinching && tip.pinchPoint && tip.finger === 'index') {
+                if (stringDragState?.pointerId === tip.id) {
+                  rack.setStringY(stringDragState.stringId, stringDragState.startStringY + (tip.pinchPoint.y - stringDragState.startY));
+                  syncStringRailControls();
+                  dwellState = { progress: 0, paused: false, overUi: true };
+                  continue;
+                }
+                if (!stringDragState && !boardDragState) {
+                  const leftHit = rack.findLeftHandleHit(tip.pinchPoint);
+                  if (leftHit) {
+                    rack.selectString(leftHit.id);
+                    stringDragState = {
+                      pointerId: tip.id,
+                      stringId: leftHit.id,
+                      startY: tip.pinchPoint.y,
+                      startStringY: leftHit.getGeometry().y,
+                      moved: true,
+                    };
+                    clearDwell();
+                    syncStringRailControls();
+                    setStatus(`Holding ${leftHit.getPitch().label} — move up/down and release!`);
+                    dwellState = { progress: 0, paused: false, overUi: true };
+                    continue;
+                  }
+                }
+              } else if (stringDragState?.pointerId === tip.id) {
+                const dropped = rack.strings.find((s) => s.id === stringDragState.stringId);
+                stringDragState = null;
+                syncStringRailControls();
+                if (dropped) setStatus(`Placed ${dropped.getPitch().label} string.`);
+              }
+
+              // Priority 2: Pinch the top-center handle pill to move the entire fretboard vertically
               if (tip.pinching && tip.pinchPoint && !dwellState.overUi) {
                 if (boardDragState?.pointerId === tip.id) {
                   rack.setVerticalOffset(boardDragState.startOffset + (tip.pinchPoint.y - boardDragState.startY));
@@ -1011,12 +1085,21 @@ function tick(nowMs) {
 
               const lockedForTip = dwellState.overUi ||
                 Boolean(rack.findActiveDragOwner(tip.id)) ||
-                boardDragState?.pointerId === tip.id;
+                boardDragState?.pointerId === tip.id ||
+                stringDragState?.pointerId === tip.id;
               const evs = rack.updatePointer(tip.id, { x: tip.x, y: tip.y }, nowMs, {
                 locked: lockedForTip,
                 handKey: tip.handId,
               });
               for (const ev of evs) showPluckFeedback(ev);
+            }
+
+            if (stringDragState && stringDragState.pointerId.startsWith('hand-') && !activeTipIds.has(stringDragState.pointerId)) {
+              stringDragState = null;
+              syncStringRailControls();
+            }
+            if (boardDragState && boardDragState.pointerId.startsWith('hand-') && !activeTipIds.has(boardDragState.pointerId)) {
+              boardDragState = null;
             }
 
             for (const pid of activeTouchDragIds.keys()) activeTipIds.add(`ptr-${pid}`);

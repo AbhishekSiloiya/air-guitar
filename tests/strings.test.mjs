@@ -195,3 +195,27 @@ test('MultiStringRack lets users change string type independently without mutati
   assert.equal(s2.stringType.id, 'electric');
   assert.equal(rack.defaultType, 'electric');
 });
+
+test('MultiStringRack supports free individual string vertical positioning and left handle pinch hit', async () => {
+  const { MultiStringRack } = await import('../src/strings.mjs');
+  const rack = new MultiStringRack();
+  const s1 = rack.strings[0];
+  const s2 = rack.addString({ stringType: 'electric' });
+
+  // Pinch hit anywhere on left side of String 2 grabs String 2
+  const hit = rack.findLeftHandleHit({ x: 0.14, y: s2.getGeometry().y + 0.01 });
+  assert.equal(hit?.id, s2.id);
+  assert.equal(rack.findLeftHandleHit({ x: 0.50, y: s2.getGeometry().y }), null);
+
+  // Move String 2 freely above String 1 and verify it persists when adding String 3
+  const placedY = rack.setStringY(s2.id, 0.27);
+  assert.ok(placedY < s1.getGeometry().y);
+  assert.equal(rack.strings.find((s) => s.id === s2.id).getGeometry().y, placedY);
+
+  rack.addString({ stringType: 'harp' });
+  assert.equal(rack.strings.find((s) => s.id === s2.id).getGeometry().y, placedY);
+
+  // Clamps cleanly within safe screen bounds
+  assert.equal(rack.setStringY(s2.id, 0.01), rack.getStringYBounds().min);
+  assert.equal(rack.setStringY(s2.id, 0.99), rack.getStringYBounds().max);
+});

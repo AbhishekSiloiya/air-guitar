@@ -101,16 +101,26 @@ html, body {
 }
 
 .row-select-btn {
-  min-width: 68px;
+  min-width: 72px;
   height: 30px;
   padding: 0 11px;
   border-radius: 999px;
   font-size: 0.78rem;
   font-weight: 700;
   white-space: nowrap;
+  cursor: ns-resize;
+  touch-action: none;
   background: rgba(11, 18, 34, 0.92);
   border: 1.5px solid rgba(176, 202, 248, 0.30);
   color: #dce8ff;
+}
+
+.row-select-btn.dragging {
+  background: rgba(24, 68, 76, 0.98);
+  border-color: #9ff2cb;
+  color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(159, 242, 203, 0.5), 0 0 22px rgba(159, 242, 203, 0.35);
+  transform: scale(1.06);
 }
 
 .row-select-btn.selected {

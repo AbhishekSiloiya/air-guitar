@@ -102,18 +102,24 @@ export class StringStageRenderer {
 
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Fretboard geometry (slimmer padding & tighter lanes up to 9 strings)
+    // 1. Fretboard geometry (tracks min/max string Y even after individual pinch-dragging)
     const firstGeo = strings[0].getGeometry();
-    const lastGeo = strings[count - 1].getGeometry();
+    let minYNorm = firstGeo.y;
+    let maxYNorm = firstGeo.y;
+    for (let i = 1; i < count; i += 1) {
+      const sy = strings[i].getGeometry().y;
+      if (sy < minYNorm) minYNorm = sy;
+      if (sy > maxYNorm) maxYNorm = sy;
+    }
     const nutPx = firstGeo.nutX * w;
     const maxPx = firstGeo.maxX * w;
     const fullPx = maxPx - nutPx;
     const lanePx = count === 1
       ? Math.max(48, Math.min(68, h * 0.092))
-      : Math.max(24, ((lastGeo.y - firstGeo.y) * h) / Math.max(1, count - 1));
+      : Math.max(24, ((maxYNorm - minYNorm) * h) / Math.max(1, count - 1));
     const padY = count === 1 ? lanePx * 0.5 : Math.max(17, lanePx * 0.52);
-    const boardTop = firstGeo.y * h - padY;
-    const boardBottom = lastGeo.y * h + padY;
+    const boardTop = minYNorm * h - padY;
+    const boardBottom = maxYNorm * h + padY;
     const boardH = boardBottom - boardTop;
     const centerY = (boardTop + boardBottom) * 0.5;
     const selPitch = selected.getPitch();

@@ -271,9 +271,18 @@ export class StringInstrument {
     this.pointers.delete(pointerId);
   }
 
-  prunePointers(activeIds) {
-    for (const id of [...this.pointers.keys()]) {
-      if (!activeIds.has(id)) this.dropPointer(id);
+  prunePointers(activeIds, nowMs = null) {
+    const graceMs = nowMs === null ? 0 : (this.config.pointerGraceMs ?? 95);
+    for (const [id, entry] of [...this.pointers.entries()]) {
+      if (activeIds.has(id)) continue;
+      // Always release bridge drags immediately on dropout, but briefly retain crossing history
+      // so a 1–2 frame motion-blur drop during a fast swipe still connects and triggers the pluck.
+      if (this.dragOwner === id) {
+        this.endBridgeDrag(id, { snap: true });
+      }
+      if (graceMs <= 0 || nowMs - entry.timestampMs > graceMs) {
+        this.pointers.delete(id);
+      }
     }
   }
 
@@ -662,8 +671,8 @@ export class MultiStringRack {
     for (const s of this.strings) s.dropPointer(pointerId);
   }
 
-  prunePointers(activeIds) {
-    for (const s of this.strings) s.prunePointers(activeIds);
+  prunePointers(activeIds, nowMs = null) {
+    for (const s of this.strings) s.prunePointers(activeIds, nowMs);
   }
 
   /** Smoothly glide non-dragged strings into their evenly spaced slots + decay string waves. */

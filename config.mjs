@@ -25,13 +25,14 @@ export const settings = Object.freeze({
   bridgeGrabRadiusY: 0.11,
   maxBoardOffsetY: 0.13,
 
-  // String crossing / pluck physics (snappy multi-finger response)
-  minPluckSpeed: 0.075,   // Triggers immediately even on gentler air plucks
-  maxPluckSpeed: 2.5,     // Maps to velocity 1.0
-  rearmDistance: 0.045,   // Fingertip clears string quickly to re-arm cleanly
-  pluckCooldownMs: 65,    // Snappy alternating picking without tremor double-triggers
-  maxPointerStepDt: 0.18, // Bridges brief webcam frame drops without eating real plucks
-  maxPointerStepDist: 0.28, // Ignore impossible single-frame teleports / hand swaps
+  // String crossing / pluck physics (tuned so fast finger swipes never drop!)
+  minPluckSpeed: 0.065,      // Triggers immediately even on light air plucks
+  maxPluckSpeed: 2.8,        // Maps fast strums smoothly to velocity 1.0
+  rearmDistance: 0.042,      // Clears string quickly for rapid back-and-forth strums
+  pluckCooldownMs: 45,       // Allows crisp fast alternating down/up picking
+  maxPointerStepDt: 0.22,    // Bridges 1–2 motion-blurred webcam frames mid-swipe
+  maxPointerStepDist: 0.68,  // Allows fast full-height swipes without silently rejecting them
+  pointerGraceMs: 95,        // Keeps prev tip alive briefly through 1–2 frame motion-blur dropouts
 
   // Dual-hand / multi-finger tracking
   twoFingerSpreadMin: 0.048,     // Minimum tip-to-tip gap before middle finger activates independently

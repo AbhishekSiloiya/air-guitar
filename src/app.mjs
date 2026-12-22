@@ -1004,8 +1004,8 @@ function tick(nowMs) {
 
   try {
     if (mode === 'camera' && handLandmarker && videoEl.readyState >= 2 && !detectBusy) {
-      // Sane cap prevents GPU queue saturation on macOS Chrome while staying super responsive.
-      const detectInterval = mobileEnv ? 33 : 20;
+      // Light floor prevents GPU queue saturation while catching fast webcam frames immediately.
+      const detectInterval = mobileEnv ? 22 : 12;
       if (videoEl.currentTime !== lastVideoTime && nowMs - lastDetectAt >= detectInterval) {
         lastVideoTime = videoEl.currentTime;
         lastDetectAt = nowMs;
@@ -1137,7 +1137,7 @@ function tick(nowMs) {
             }
 
             for (const pid of activeTouchDragIds.keys()) activeTipIds.add(`ptr-${pid}`);
-            rack.prunePointers(activeTipIds);
+            rack.prunePointers(activeTipIds, nowMs);
             renderer.pruneTrails(activeTipIds, nowMs);
           }
         }

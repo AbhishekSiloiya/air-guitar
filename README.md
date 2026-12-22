@@ -45,7 +45,7 @@ Zero dependencies — requires Node.js 20+:
 npm test
 ```
 
-Runs **23 automated unit & synthetic replay tests** covering pitch/length math, chord detection (`C major`, `A minor`, `C maj7`), single-crossing pluck hysteresis, speed-to-velocity, bridge drag lock, teleport jump guard, 9-string `MultiStringRack`, vertical bounds & free individual positioning, locked lane spacing during vertical drags, left-handle pinch hit detection, simultaneous dual-hand/multi-finger plucking, same-spot pair guard, independent spread middle-finger detection, camera mirroring, calibration, and the **6-second synthetic hand replay**.
+Runs **24 automated unit & synthetic replay tests** covering pitch/length math, chord detection (`C major`, `A minor`, `C maj7`), single-crossing pluck hysteresis, fast full-height swipes, 1-frame motion-blur bridging, speed-to-velocity, bridge drag lock, teleport jump guard, 9-string `MultiStringRack`, vertical bounds & smooth slot-swap drag, locked lane spacing, left-handle pinch hit detection, simultaneous dual-hand/multi-finger plucking, same-spot pair guard, independent spread middle-finger detection, camera mirroring, calibration, and the **6-second synthetic hand replay**.
 
 ## Project structure
 

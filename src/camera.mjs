@@ -38,9 +38,10 @@ export async function loadHandLandmarker({ isMobile = isMobileDevice() } = {}) {
   const baseOpts = {
     runningMode: 'VIDEO',
     numHands: 2,
-    minHandDetectionConfidence: isMobile ? 0.52 : 0.5,
-    minHandPresenceConfidence: isMobile ? 0.52 : 0.5,
-    minTrackingConfidence: isMobile ? 0.52 : 0.5,
+    minHandDetectionConfidence: isMobile ? 0.50 : 0.48,
+    minHandPresenceConfidence: isMobile ? 0.45 : 0.42,
+    // Slightly lower tracking confidence keeps fast motion-blurred fingers locked mid-strum.
+    minTrackingConfidence: isMobile ? 0.40 : 0.36,
   };
   // Prefer GPU delegate (WebGL) for smooth phone/tablet performance, falling back to CPU cleanly.
   try {

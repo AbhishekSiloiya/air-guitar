@@ -231,3 +231,35 @@ test('MultiStringRack smoothly swaps string slots on drag and snaps evenly with 
   assert.equal(rack.getLaneSpacing(), spacingBefore);
   rack.releaseStringDrag(s2.id, { immediate: true });
 });
+
+test('fast wide swipe, brief motion-blur dropout, and rapid back-and-forth strumming all trigger cleanly', () => {
+  const inst = new StringInstrument();
+  const y = inst.getGeometry().y;
+
+  // 1. Fast single-frame crossing spanning 0.46 screen height in 33ms (would have dropped at maxStepDist=0.28!)
+  inst.updatePointer('fast', { x: 0.45, y: y - 0.24 }, 0);
+  const fastHit = inst.updatePointer('fast', { x: 0.45, y: y + 0.22 }, 33);
+  assert.ok(fastHit, 'expected fast full-height swipe to trigger a pluck');
+  assert.ok(fastHit.velocity > 0.8);
+
+  // 2. Brief 1-2 frame motion-blur dropout mid-swipe still bridges and triggers cleanly
+  const instBlur = new StringInstrument();
+  instBlur.updatePointer('hand-right', { x: 0.48, y: y - 0.14 }, 100);
+  instBlur.prunePointers(new Set(), 133); // dropped for 1 frame (33ms < 95ms grace)
+  const bridged = instBlur.updatePointer('hand-right', { x: 0.48, y: y + 0.14 }, 166);
+  assert.ok(bridged, 'expected 1-frame motion-blur drop to bridge and trigger pluck');
+
+  // Long dropout (> 95ms) expires cleanly — no phantom pluck on return
+  const instLong = new StringInstrument();
+  instLong.updatePointer('hand-right', { x: 0.48, y: y - 0.14 }, 100);
+  instLong.prunePointers(new Set(), 250);
+  assert.equal(instLong.updatePointer('hand-right', { x: 0.48, y: y + 0.14 }, 280), null);
+
+  // 3. Rapid down/up alternating strum 50ms apart triggers both notes cleanly
+  const instAlt = new StringInstrument();
+  instAlt.updatePointer('alt', { x: 0.42, y: y - 0.12 }, 0);
+  assert.ok(instAlt.updatePointer('alt', { x: 0.42, y: y + 0.12 }, 30));
+  assert.equal(instAlt.updatePointer('alt', { x: 0.42, y: y + 0.15 }, 50), null); // re-arms below string
+  assert.ok(instAlt.updatePointer('alt', { x: 0.42, y: y - 0.12 }, 82)); // 52ms later >= 45ms cooldown
+  assert.equal(instAlt.pluckCount, 2);
+});

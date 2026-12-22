@@ -520,6 +520,25 @@ button.active.air-hover:enabled {
   border: 1px solid rgba(255, 208, 122, 0.45);
 }
 
+/* Optional ?debug=1 live telemetry HUD for tablet/TV tuning */
+.debug-hud:empty { display: none; }
+.debug-hud {
+  position: fixed;
+  top: max(62px, calc(env(safe-area-inset-top) + 52px));
+  right: max(16px, env(safe-area-inset-right));
+  z-index: 25;
+  padding: 7px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(159, 242, 203, 0.35);
+  background: rgba(7, 12, 24, 0.90);
+  color: #c8f7df;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  white-space: pre;
+  pointer-events: none;
+}
+
 /* Non-blocking bottom hand calibration bar */
 .calibration-overlay {
   position: fixed;

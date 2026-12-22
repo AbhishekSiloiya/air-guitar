@@ -1,4 +1,5 @@
 import { settings as defaultSettings } from '../config.mjs';
+import { OneEuroFilter, predictPoint } from './tracking.mjs';
 
 const dist = (a, b, aspect) => Math.hypot((a.x - b.x) * aspect, a.y - b.y);
 const middle = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
@@ -16,15 +17,17 @@ export const tabletScreenPoint = ({ x, y }) => ({
 });
 
 /**
- * Air Guitar hand-gesture controller.
- * - Reports smoothed index fingertip pointers for ALL visible hands (so either hand can pluck).
- * - Detects debounced pinches (confirmFrames + hysteresis + TV-distance tolerance) for dragging the bridge.
- * - Maintains a stable UI cursor with deadzone & adaptive smoothing for 2s dwell-to-click on buttons.
+ * Air Guitar hand-gesture controller upgraded with AR-Games learnings:
+ * - One-Euro adaptive filtering per hand (rock-solid dwell when still, near-zero lag when fast).
+ * - Optional bounded velocity prediction for hidden tablet/TV display delay.
+ * - Independent index + spread middle fingertip tracking for dual-hand / multi-finger play.
+ * - Debounced pinch detection (confirmFrames + hysteresis + TV-distance tolerance).
  */
 export class AirStringController {
-  constructor(config = defaultSettings, { tabletMode = false } = {}) {
+  constructor(config = defaultSettings, { tabletMode = false, displayDelayMs = 0 } = {}) {
     this.config = config;
     this.tabletMode = Boolean(tabletMode);
+    this.displayDelayMs = Math.max(0, Math.min(200, displayDelayMs || 0));
     this.reset();
   }
 
@@ -37,10 +40,14 @@ export class AirStringController {
     this.reset();
   }
 
+  setDisplayDelayMs(ms) {
+    this.displayDelayMs = Math.max(0, Math.min(200, Number(ms) || 0));
+  }
+
   reset() {
     this.pinchingIds = new Set();
     this.pinchStreak = new Map();
-    this.smoothedTips = new Map(); // id -> { x, y, timestampMs }
+    this.filters = new Map(); // id -> { x: OneEuroFilter, y: OneEuroFilter }
     this.cursor = { visible: false, x: 0.5, y: 0.5, pinching: false, handId: null };
     this.activeHandId = null;
     this.lastTimestampMs = null;
@@ -48,6 +55,18 @@ export class AirStringController {
 
   mapPoint(pt) {
     return this.tabletMode ? tabletScreenPoint(pt) : { x: pt.x, y: pt.y };
+  }
+
+  getFilters(id) {
+    let f = this.filters.get(id);
+    if (!f) {
+      f = {
+        x: new OneEuroFilter({ calm: this.tabletMode ? 1.5 : 2.0, quick: this.tabletMode ? 7.5 : 9.0, speedCut: 3.0, leadCut: 6.5 }),
+        y: new OneEuroFilter({ calm: this.tabletMode ? 1.5 : 2.0, quick: this.tabletMode ? 7.5 : 9.0, speedCut: 3.0, leadCut: 6.5 }),
+      };
+      this.filters.set(id, f);
+    }
+    return f;
   }
 
   step({ width, height, hands, timestampMs = Date.now() }) {
@@ -62,17 +81,20 @@ export class AirStringController {
     }
 
     if (this.lastTimestampMs !== null && timestampMs - this.lastTimestampMs >= TABLET_TRACKING_TIMEOUT_MS) {
-      this.smoothedTips.clear();
+      this.filters.clear();
       this.pinchStreak.clear();
       this.pinchingIds.clear();
     }
-    const elapsed = this.lastTimestampMs === null ? 16 : Math.max(0, timestampMs - this.lastTimestampMs);
+    const elapsedSec = this.lastTimestampMs === null
+      ? 1 / 60
+      : Math.min(0.2, Math.max(1e-3, (timestampMs - this.lastTimestampMs) / 1000));
     this.lastTimestampMs = timestampMs;
 
     const aspect = width / height;
     const c = this.config;
     const confirmFrames = c.confirmFrames ?? 2;
     const tapTol = c.tapPinchTolerance ?? 0.06;
+    const leadSec = this.displayDelayMs / 1000;
 
     // 1. Debounced pinch detection per hand with hysteresis.
     const rawPinches = hands.flatMap(({ id, landmarks: p }) => {
@@ -99,34 +121,20 @@ export class AirStringController {
     }
     this.pinchingIds = new Set(confirmedPinches.map(({ id }) => id));
 
-    // 2. Smooth index fingertips per hand with calm deadzone (prevents dwell wobble resets!).
+    // 2. One-Euro adaptive filtering per hand (steady hover + instant fast swipes).
     const presentIds = new Set(hands.map(({ id }) => id));
-    for (const id of [...this.smoothedTips.keys()]) {
-      if (!presentIds.has(id)) this.smoothedTips.delete(id);
+    for (const id of [...this.filters.keys()]) {
+      if (!presentIds.has(id)) this.filters.delete(id);
     }
 
-    const deadzone = this.tabletMode ? 0.006 : 0.002;
     const mappedHands = hands.map((hand) => {
       const target = this.mapPoint(hand.landmarks[8]);
-      const prev = this.smoothedTips.get(hand.id);
-      let tip;
-      if (!prev) {
-        tip = { x: target.x, y: target.y };
-      } else {
-        const move = Math.hypot(target.x - prev.x, target.y - prev.y);
-        if (move < deadzone) {
-          tip = { x: prev.x, y: prev.y };
-        } else {
-          // Snappy low-lag tracking: calm only for tiny hover tremor, instant for deliberate sweeps.
-          const tau = this.tabletMode ? (move < 0.04 ? 48 : 12) : (move < 0.03 ? 28 : 8);
-          const blend = 1 - Math.exp(-elapsed / tau);
-          tip = {
-            x: prev.x + blend * (target.x - prev.x),
-            y: prev.y + blend * (target.y - prev.y),
-          };
-        }
-      }
-      this.smoothedTips.set(hand.id, { ...tip, timestampMs });
+      const f = this.getFilters(hand.id);
+      const tip = {
+        x: f.x.next(target.x, elapsedSec),
+        y: f.y.next(target.y, elapsedSec),
+      };
+      const predictedTip = predictPoint(target, f.x.v, f.y.v, leadSec);
       const pinching = this.pinchingIds.has(hand.id);
       const pinch = confirmedPinches.find((p) => p.id === hand.id) ?? null;
 
@@ -134,6 +142,9 @@ export class AirStringController {
         id: hand.id,
         tip,
         rawTip: target,
+        predictedTip,
+        vx: f.x.v,
+        vy: f.y.v,
         pinching,
         pinch,
         landmarks: hand.landmarks.map((lm) => this.mapPoint(lm)),
@@ -154,9 +165,7 @@ export class AirStringController {
       handId: active.id,
     };
 
-    // Pass fast *raw-blended* tips for ALL independent pluck fingers:
-    // - Both hands' index fingertips (landmark 8) always active so left & right hands play independently.
-    // - Middle fingertip (landmark 12) activates independently when spread clear of index tip (no accidental double-pluck).
+    // 4. Pass fast (and TV-delay-predicted) tips for ALL independent pluck fingers.
     const spreadMin = c.twoFingerSpreadMin ?? 0.048;
     const pluckTips = [];
     for (const h of mappedHands) {
@@ -164,8 +173,8 @@ export class AirStringController {
         id: `hand-${h.id}`,
         handId: h.id,
         finger: 'index',
-        x: h.rawTip.x,
-        y: h.rawTip.y,
+        x: h.predictedTip.x,
+        y: h.predictedTip.y,
         pinching: h.pinching,
         pinchPoint: h.pinch ? { x: h.pinch.x, y: h.pinch.y } : null,
       });

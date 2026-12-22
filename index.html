@@ -88,14 +88,27 @@
     </div>
   </div>
 
+  <!-- Optional live tablet/TV telemetry HUD (?debug=1) -->
+  <div class="debug-hud" id="debug-hud" hidden aria-live="off"></div>
+
   <!-- Bottom floating controls dock (multi-string builder + string voice type + tuning) -->
   <div class="bottom-controls" id="bottom-controls">
     <div class="gesture-toolbar" id="gesture-toolbar" hidden>
       <span class="profile-chip" id="profile-name">Standard hand</span>
+      <div class="dwell-picker" role="group" aria-label="Number of hands to track">
+        <button type="button" class="mini-btn" data-hands="1" aria-pressed="false">1H</button>
+        <button type="button" class="mini-btn active" data-hands="2" aria-pressed="true">2H</button>
+      </div>
       <div class="dwell-picker" role="group" aria-label="Hold duration to select buttons">
         <button type="button" class="mini-btn" data-dwell="1500" aria-pressed="false">1.5s</button>
         <button type="button" class="mini-btn active" data-dwell="2000" aria-pressed="true">2s</button>
         <button type="button" class="mini-btn" data-dwell="3000" aria-pressed="false">3s</button>
+      </div>
+      <div class="dwell-picker delay-picker" id="delay-picker" role="group" aria-label="Display delay prediction" hidden>
+        <button type="button" class="mini-btn" data-delay="0" aria-pressed="false">0ms</button>
+        <button type="button" class="mini-btn" data-delay="90" aria-pressed="false">90</button>
+        <button type="button" class="mini-btn" data-delay="120" aria-pressed="false">120</button>
+        <button type="button" class="mini-btn" data-delay="185" aria-pressed="false">185</button>
       </div>
       <button id="btn-calibrate" type="button" class="chip-btn">Map hands</button>
       <button id="btn-stop-camera" type="button" class="chip-btn primary">Stop</button>

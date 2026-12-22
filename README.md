@@ -4,7 +4,7 @@ An interactive **1-to-9-string Air Guitar** built with zero dependencies for lap
 
 - **Live app (HTTPS, works on laptops, tablets & phones):** [https://abhisheksiloiya.github.io/air-guitar/](https://abhisheksiloiya.github.io/air-guitar/)
 - **GitHub repo:** [AbhishekSiloiya/air-guitar](https://github.com/AbhishekSiloiya/air-guitar)
-- **Release notes (`v1.0.0`):** [RELEASE_v1.0.0.md](./docs/RELEASE_v1.0.0.md)
+- **Release notes (`v1.1.0`):** [RELEASE_v1.1.0.md](./docs/RELEASE_v1.1.0.md) (previous: [v1.0.2](./docs/RELEASE_v1.0.2.md), [v1.0.1](./docs/RELEASE_v1.0.1.md), [v1.0.0](./docs/RELEASE_v1.0.0.md))
 - **Roadmap & phases:** [ROADMAP.md](./docs/ROADMAP.md)
 - **Learnings & bugs caught:** [LEARNINGS.md](./docs/LEARNINGS.md)
 - **Input register:** [INPUTS.md](./INPUTS.md)
@@ -45,7 +45,7 @@ Zero dependencies — requires Node.js 20+:
 npm test
 ```
 
-Runs **24 automated unit & synthetic replay tests** covering pitch/length math, chord detection (`C major`, `A minor`, `C maj7`), single-crossing pluck hysteresis, fast full-height swipes, 1-frame motion-blur bridging, speed-to-velocity, bridge drag lock, teleport jump guard, 9-string `MultiStringRack`, vertical bounds & smooth slot-swap drag, locked lane spacing, left-handle pinch hit detection, simultaneous dual-hand/multi-finger plucking, same-spot pair guard, independent spread middle-finger detection, camera mirroring, calibration, and the **6-second synthetic hand replay**.
+Runs **30 automated unit & synthetic replay tests** covering pitch/length math, chord detection, single-crossing pluck hysteresis, fast full-height swipes, 1-frame motion-blur bridging, 9-string `MultiStringRack`, smooth slot-swap drag, locked lane spacing, simultaneous dual-hand/multi-finger plucking, One-Euro filtering, frameClock/staleness guard, `trackingWork` backpressure, `inlinePacer`, velocity prediction, tablet DPR pixel budget, camera mirroring, calibration, and the **6-second synthetic hand replay**.
 
 ## Project structure
 

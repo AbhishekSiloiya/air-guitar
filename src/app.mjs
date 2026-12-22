@@ -7,13 +7,23 @@ import {
   loadSavedCalibration,
   saveCalibration,
 } from './calibration.mjs';
-import { cameraFrame, isMobileDevice, loadHandLandmarker, recommendedVideoConstraints } from './camera.mjs';
+import {
+  cameraFrame,
+  createCameraFrameObserver,
+  isMobileDevice,
+  loadHandLandmarker,
+  recommendedVideoConstraints,
+  tuneCamera,
+} from './camera.mjs';
 import { AirStringController } from './gestures.mjs';
 import { BASE_STRINGS, STRING_TYPES, getStringType } from './music.mjs';
 import { StringStageRenderer } from './renderer.mjs';
 import { MultiStringRack } from './strings.mjs';
+import { frameClock, freshTrackingResult, inlinePacer, trackingWork } from './tracking.mjs';
 
 const DWELL_STORAGE_KEY = 'air-guitar-dwell-ms-v1';
+const HANDS_STORAGE_KEY = 'air-guitar-num-hands-v1';
+const DELAY_STORAGE_KEY = 'air-guitar-display-delay-v1';
 
 // DOM references
 const stageEl = document.getElementById('stage');
@@ -62,34 +72,63 @@ const calRestartBtn = document.getElementById('cal-restart');
 
 const gestureToolbarEl = document.getElementById('gesture-toolbar');
 const profileNameEl = document.getElementById('profile-name');
+const handBtns = [...document.querySelectorAll('[data-hands]')];
 const dwellBtns = [...document.querySelectorAll('[data-dwell]')];
+const delayPickerEl = document.getElementById('delay-picker');
+const delayBtns = [...document.querySelectorAll('[data-delay]')];
+const debugHudEl = document.getElementById('debug-hud');
 const calibrateBtn = document.getElementById('btn-calibrate');
 const stopCameraBtn = document.getElementById('btn-stop-camera');
 const presetBtns = [...document.querySelectorAll('[data-base]')];
 
-// Query params for sharing/testing: ?base=E3&strings=4&type=harp&tablet=1
+// Query params for sharing/testing: ?base=E3&strings=4&type=harp&tablet=1&debug=1&delay=120
 const params = new URLSearchParams(window.location.search);
 const mobileEnv = isMobileDevice();
+const showDebug = params.get('debug') === '1';
 let tabletMode = params.get('tablet') === '1' || mobileEnv;
+let trackedHands = loadStoredNumber(HANDS_STORAGE_KEY, (v) => v === 1 || v === 2, mobileEnv ? 2 : 2);
+let displayDelayMs = params.has('delay')
+  ? Math.max(0, Math.min(200, Number(params.get('delay')) || 0))
+  : loadStoredNumber(DELAY_STORAGE_KEY, (v) => [0, 90, 120, 185].includes(v), tabletMode ? 90 : 0);
+
+function loadStoredNumber(key, valid, fallback) {
+  try {
+    const val = Number(localStorage.getItem(key));
+    if (valid(val)) return val;
+  } catch { /* ignore */ }
+  return fallback;
+}
 
 // Core engines
 let activeProfile = loadSavedCalibration();
 let activeSettings = buildCalibratedSettings(activeProfile);
 const rack = new MultiStringRack(activeSettings, { maxStrings: defaultSettings.maxStrings ?? 9 });
-const renderer = new StringStageRenderer(canvasEl, { isMobile: mobileEnv });
-const airController = new AirStringController(activeSettings, { tabletMode });
+const renderer = new StringStageRenderer(canvasEl, { isMobile: mobileEnv || tabletMode });
+const airController = new AirStringController(activeSettings, { tabletMode, displayDelayMs });
 const calibrator = new HandCalibrator();
 
 // Runtime state
 let mode = 'touch';
 let cameraStream = null;
+let cameraTuner = null;
+let frameObserver = null;
+let handWorker = null;
+let workerWork = null;
 let handLandmarker = null;
 let cameraLoading = false;
 let calibrating = false;
-let lastDetectAt = 0;
 let lastDetectTs = 0;
-let lastVideoTime = -1;
 let detectBusy = false;
+let trackingRoute = 'idle'; // 'direct' | 'copy' | 'inline' | 'idle'
+let trackingDelegate = '';
+let trackerStats = { camFps: 0, trackFps: 0, modelMs: 0, lagMs: 0, dropped: 0, camera: '' };
+let inlinePace = inlinePacer();
+let lastCamFrameAt = 0;
+let lastTrackResultAt = 0;
+let lastDebugUpdateAt = 0;
+let camClock = frameClock();
+let workerSentTs = 0;
+let lastDwellState = null;
 let lastHands = [];
 let lastPluckTips = [];
 let lastCursor = null;
@@ -292,14 +331,61 @@ function applyTabletMode(next) {
   tabletToggleBtn.setAttribute('aria-pressed', String(tabletMode));
   tabletToggleBtn.classList.toggle('active', tabletMode);
   tabletToggleBtn.hidden = !(mobileEnv || params.get('tablet') === '1' || mode === 'camera');
+  delayPickerEl.hidden = !(tabletMode || showDebug);
+  debugHudEl.hidden = !showDebug;
   renderer.setMobile(mobileEnv || tabletMode);
+  updateTrackingUi();
   requestRender();
+}
+
+function updateTrackingUi() {
+  for (const btn of handBtns) {
+    const active = Number(btn.dataset.hands) === trackedHands;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of delayBtns) {
+    const active = Number(btn.dataset.delay) === displayDelayMs;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+}
+
+function updateDebugHud(nowMs) {
+  if (!showDebug || nowMs - lastDebugUpdateAt < 180) return;
+  lastDebugUpdateAt = nowMs;
+  debugHudEl.textContent =
+    `route: ${trackingRoute}${trackingDelegate ? ` (${trackingDelegate})` : ''} · ${trackedHands}H · delay ${displayDelayMs}ms\n` +
+    `cam: ${trackerStats.camFps.toFixed(0)}fps · track: ${trackerStats.trackFps.toFixed(0)}fps\n` +
+    `model: ${trackerStats.modelMs.toFixed(1)}ms · lag: ${trackerStats.lagMs.toFixed(0)}ms · drop: ${trackerStats.dropped}\n` +
+    `${trackerStats.camera || 'camera idle'}`;
 }
 
 function updateDwellUi() {
   const sec = (dwellMs / 1000).toFixed(dwellMs % 1000 === 0 ? 0 : 1);
   dwellHintChipEl.textContent = `◎ Hold ${sec}s`;
-  for (const btn of dwellBtns) {
+  for (const btn of handBtns) {
+  btn.addEventListener('click', () => {
+    trackedHands = Number(btn.dataset.hands);
+    try { localStorage.setItem(HANDS_STORAGE_KEY, String(trackedHands)); } catch { /* ignore */ }
+    handWorker?.postMessage({ type: 'numHands', numHands: trackedHands });
+    void handLandmarker?.setOptions?.({ numHands: trackedHands });
+    updateTrackingUi();
+    setStatus(trackedHands === 1 ? '1-hand mode (faster FPS on tablets).' : '2-hand mode enabled.');
+  });
+}
+
+for (const btn of delayBtns) {
+  btn.addEventListener('click', () => {
+    displayDelayMs = Number(btn.dataset.delay);
+    try { localStorage.setItem(DELAY_STORAGE_KEY, String(displayDelayMs)); } catch { /* ignore */ }
+    airController.setDisplayDelayMs(displayDelayMs);
+    updateTrackingUi();
+    setStatus(displayDelayMs === 0 ? 'TV prediction off (0ms).' : `Display delay prediction: ${displayDelayMs}ms.`);
+  });
+}
+
+for (const btn of dwellBtns) {
     const active = Number(btn.dataset.dwell) === dwellMs;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-pressed', String(active));
@@ -696,6 +782,27 @@ for (const btn of presetBtns) {
   });
 }
 
+for (const btn of handBtns) {
+  btn.addEventListener('click', () => {
+    trackedHands = Number(btn.dataset.hands);
+    try { localStorage.setItem(HANDS_STORAGE_KEY, String(trackedHands)); } catch { /* ignore */ }
+    handWorker?.postMessage({ type: 'numHands', numHands: trackedHands });
+    void handLandmarker?.setOptions?.({ numHands: trackedHands });
+    updateTrackingUi();
+    setStatus(trackedHands === 1 ? '1-hand mode (faster FPS on tablets).' : '2-hand mode enabled.');
+  });
+}
+
+for (const btn of delayBtns) {
+  btn.addEventListener('click', () => {
+    displayDelayMs = Number(btn.dataset.delay);
+    try { localStorage.setItem(DELAY_STORAGE_KEY, String(displayDelayMs)); } catch { /* ignore */ }
+    airController.setDisplayDelayMs(displayDelayMs);
+    updateTrackingUi();
+    setStatus(displayDelayMs === 0 ? 'TV prediction off (0ms).' : `Display delay prediction: ${displayDelayMs}ms.`);
+  });
+}
+
 for (const btn of dwellBtns) {
   btn.addEventListener('click', () => {
     dwellMs = Number(btn.dataset.dwell);
@@ -783,6 +890,226 @@ window.addEventListener('keydown', (event) => {
 // ---------------------------------------------------------------------------
 // Camera mode, calibration, and dwell-to-click UI targeting
 // ---------------------------------------------------------------------------
+function processTrackingResult(result, width, height, captureMs, modelMs = 0) {
+  const nowMs = performance.now();
+  if (!freshTrackingResult(captureMs, nowMs)) {
+    trackerStats.dropped += 1;
+    return;
+  }
+  if (lastTrackResultAt > 0) {
+    trackerStats.trackFps += (1000 / Math.max(1, nowMs - lastTrackResultAt) - trackerStats.trackFps) * 0.14;
+  }
+  lastTrackResultAt = nowMs;
+  if (modelMs > 0) {
+    trackerStats.modelMs += (modelMs - trackerStats.modelMs) * 0.14;
+  }
+  trackerStats.lagMs += (Math.max(0, nowMs - captureMs) - trackerStats.lagMs) * 0.14;
+
+  const frame = cameraFrame(result, width || 640, height || 480, captureMs);
+
+  if (calibrating) {
+    const cal = calibrator.update(frame);
+    updateCalibrationUi(cal);
+    if (cal.step === 'done' && cal.profile) applyProfile(cal.profile);
+    return;
+  }
+
+  const tracked = airController.step(frame);
+  lastHands = tracked.hands;
+  lastPluckTips = tracked.pluckTips;
+  lastCursor = tracked.cursor;
+  const dwellState = updateUiDwell(lastCursor, nowMs);
+  lastDwellState = dwellState;
+  const aspect = renderer.width / Math.max(1, renderer.height);
+
+  const activeTipIds = new Set();
+  for (const tip of tracked.pluckTips) {
+    activeTipIds.add(tip.id);
+    const handColor = tip.handId === 'left' ? '#7ef7d4' : '#ffbd73';
+    renderer.addTrailPoint(tip.id, tip.x, tip.y, nowMs, handColor);
+
+    // Priority 1: Pinch & hold ANY individual string's left handle to slide & swap slots smoothly!
+    if (tip.pinching && tip.pinchPoint && tip.finger === 'index') {
+      if (stringDragState?.pointerId === tip.id) {
+        const res = rack.dragStringToY(stringDragState.stringId, stringDragState.startStringY + (tip.pinchPoint.y - stringDragState.startY));
+        if (res.swapped) {
+          setStatus(`Swapped ${rack.getSelected().getPitch().label} into slot ${res.index + 1}`);
+        }
+        syncRailPositionsOnly();
+        continue;
+      }
+      if (!stringDragState && !boardDragState) {
+        const leftHit = rack.findLeftHandleHit(tip.pinchPoint);
+        if (leftHit) {
+          rack.selectString(leftHit.id);
+          stringDragState = {
+            pointerId: tip.id,
+            stringId: leftHit.id,
+            startY: tip.pinchPoint.y,
+            startStringY: leftHit.getGeometry().y,
+            moved: true,
+          };
+          rack.dragStringToY(leftHit.id, leftHit.getGeometry().y);
+          clearDwell();
+          syncStringRailControls();
+          setStatus(`Holding ${leftHit.getPitch().label} — slide up/down to swap!`);
+          continue;
+        }
+      }
+    } else if (stringDragState?.pointerId === tip.id) {
+      const dropped = rack.strings.find((s) => s.id === stringDragState.stringId);
+      rack.releaseStringDrag(stringDragState.stringId);
+      stringDragState = null;
+      syncStringRailControls();
+      if (dropped) setStatus(`Placed ${dropped.getPitch().label} in slot ${rack.strings.indexOf(dropped) + 1}.`);
+    }
+
+    // Priority 2: Pinch the top-center handle pill to move the entire fretboard vertically
+    if (tip.pinching && tip.pinchPoint && !dwellState.overUi) {
+      if (boardDragState?.pointerId === tip.id) {
+        rack.setVerticalOffset(boardDragState.startOffset + (tip.pinchPoint.y - boardDragState.startY));
+        updateControlsUi();
+        syncStringRailControls();
+      } else if (!boardDragState && tip.finger === 'index' && isOverMoveHandle(tip.pinchPoint, 18)) {
+        boardDragState = { pointerId: tip.id, startY: tip.pinchPoint.y, startOffset: rack.verticalOffset };
+        setStatus('Sliding frets vertically — release to lock.');
+      }
+    } else if (boardDragState?.pointerId === tip.id) {
+      boardDragState = null;
+      setStatus('Fret position locked.');
+    }
+
+    const owner = rack.findActiveDragOwner(tip.id);
+    if (tip.pinching && tip.pinchPoint && !dwellState.overUi && boardDragState?.pointerId !== tip.id) {
+      if (!owner) {
+        const hit = rack.findBridgeHit(tip.pinchPoint, aspect);
+        if (hit) {
+          rack.selectString(hit.id);
+          hit.startBridgeDrag(tip.id, tip.pinchPoint);
+          updatePitchUi(hit);
+        }
+      } else {
+        owner.moveBridgeDrag(tip.id, tip.pinchPoint);
+        updatePitchUi(owner);
+      }
+    } else if (owner) {
+      const snapped = owner.endBridgeDrag(tip.id, { snap: true });
+      updatePitchUi(owner);
+      if (snapped) setStatus(`Tuned String ${rack.strings.indexOf(owner) + 1} to ${snapped.label}`);
+    }
+
+    const lockedForTip = dwellState.overUi ||
+      Boolean(rack.findActiveDragOwner(tip.id)) ||
+      boardDragState?.pointerId === tip.id ||
+      stringDragState?.pointerId === tip.id;
+    const evs = rack.updatePointer(tip.id, { x: tip.x, y: tip.y }, nowMs, {
+      locked: lockedForTip,
+      handKey: tip.handId,
+    });
+    for (const ev of evs) showPluckFeedback(ev);
+  }
+
+  if (stringDragState && stringDragState.pointerId.startsWith('hand-') && !activeTipIds.has(stringDragState.pointerId)) {
+    rack.releaseStringDrag(stringDragState.stringId);
+    stringDragState = null;
+    syncStringRailControls();
+  }
+  if (boardDragState && boardDragState.pointerId.startsWith('hand-') && !activeTipIds.has(boardDragState.pointerId)) {
+    boardDragState = null;
+  }
+
+  for (const pid of activeTouchDragIds.keys()) activeTipIds.add(`ptr-${pid}`);
+  rack.prunePointers(activeTipIds, nowMs);
+  renderer.pruneTrails(activeTipIds, nowMs);
+}
+
+async function startWorkerTracker(camTrack) {
+  if (typeof Worker === 'undefined' || typeof createImageBitmap === 'undefined') return false;
+  let w;
+  try {
+    w = new Worker('./src/hand.worker.js');
+  } catch {
+    return false;
+  }
+
+  const delegate = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), 15000);
+    w.onerror = () => { clearTimeout(timer); resolve(null); };
+    w.onmessage = (e) => {
+      if (e.data?.type === 'ready') { clearTimeout(timer); resolve(e.data.delegate || 'GPU'); }
+      else if (e.data?.type === 'failed') { clearTimeout(timer); resolve(null); }
+    };
+    w.postMessage({ type: 'init', timeOrigin: performance.timeOrigin, isMobile: mobileEnv, numHands: trackedHands });
+  });
+
+  if (!delegate) {
+    w.terminate();
+    return false;
+  }
+
+  handWorker = w;
+  trackingDelegate = `${delegate} worker`;
+  camClock = frameClock();
+  workerSentTs = 0;
+
+  const switchToCopy = () => {
+    if (handWorker !== w) return;
+    trackingRoute = 'copy';
+  };
+  const fallbackInline = async (why) => {
+    if (handWorker !== w) return;
+    console.warn('Worker fallback to inline:', why);
+    handWorker.terminate();
+    handWorker = null;
+    workerWork?.close();
+    workerWork = null;
+    if (mode !== 'camera') return;
+    if (!handLandmarker) {
+      handLandmarker = await loadHandLandmarker({ isMobile: mobileEnv, numHands: trackedHands });
+    }
+    trackingRoute = 'inline';
+    trackingDelegate = 'inline';
+    inlinePace = inlinePacer();
+  };
+
+  workerWork = trackingWork(() => performance.now(), fallbackInline);
+  w.onerror = () => void fallbackInline('worker runtime error');
+  w.onmessage = (e) => {
+    if (handWorker !== w) return;
+    const m = e.data || {};
+    if (m.type === 'nostream') { switchToCopy(); return; }
+    if (m.type === 'inference-error' || m.type === 'stream-error' || m.type === 'failed') {
+      void fallbackInline(m.why || m.type);
+      return;
+    }
+    if (m.type !== 'result') return;
+    workerWork?.reply();
+    const captureMs = m.ts !== undefined ? camClock.time(m.ts, m.arrived) : m.t;
+    processTrackingResult(m, m.width, m.height, captureMs, m.ms);
+  };
+
+  // Prefer zero-copy MediaStreamTrackProcessor ('direct') when supported by Chrome.
+  if (typeof MediaStreamTrackProcessor === 'function') {
+    try {
+      const { readable } = new MediaStreamTrackProcessor({ track: camTrack, maxBufferSize: 1 });
+      w.postMessage({ type: 'stream', readable }, [readable]);
+      trackingRoute = 'direct';
+      return true;
+    } catch {
+      switchToCopy();
+      return true;
+    }
+  }
+  switchToCopy();
+  return true;
+}
+
+const onVisibilityChange = () => {
+  handWorker?.postMessage({ type: 'idle', on: document.hidden });
+  if (!document.hidden) workerWork?.resume();
+};
+document.addEventListener('visibilitychange', onVisibilityChange);
+
 async function startCameraMode() {
   if (mode === 'camera' || cameraLoading) return;
   cameraLoading = true;
@@ -802,9 +1129,25 @@ async function startCameraMode() {
     videoEl.hidden = false;
     await videoEl.play();
 
-    if (!handLandmarker) {
+    const camTrack = stream.getVideoTracks()[0];
+    cameraTuner = await tuneCamera(camTrack, videoEl, {
+      getHandPoints: () => lastHands.flatMap((h) => [h.tip]),
+      onSummary: (s) => { trackerStats.camera = s; },
+    });
+    trackerStats = { camFps: 0, trackFps: 0, modelMs: 0, lagMs: 0, dropped: 0, camera: cameraTuner.summary };
+    frameObserver?.stop();
+    frameObserver = createCameraFrameObserver(videoEl);
+
+    setStatus('Loading off-thread Hand Landmarker…');
+    const workerOk = await startWorkerTracker(camTrack);
+    if (!workerOk) {
       setStatus('Loading MediaPipe Hand Landmarker…');
-      handLandmarker = await loadHandLandmarker({ isMobile: mobileEnv });
+      if (!handLandmarker) {
+        handLandmarker = await loadHandLandmarker({ isMobile: mobileEnv, numHands: trackedHands });
+      }
+      trackingRoute = 'inline';
+      trackingDelegate = 'inline';
+      inlinePace = inlinePacer();
     }
 
     mode = 'camera';
@@ -816,13 +1159,14 @@ async function startCameraMode() {
     gestureStripEl.hidden = false;
     gestureToolbarEl.hidden = false;
     tabletToggleBtn.hidden = false;
+    delayPickerEl.hidden = !(tabletMode || showDebug);
     airController.reset();
-    lastVideoTime = -1;
-    lastDetectAt = 0;
     lastDetectTs = 0;
+    lastCamFrameAt = 0;
+    lastTrackResultAt = 0;
     detectBusy = false;
     invalidateDwellRects();
-    setStatus(activeProfile ? 'Camera ready! Sweep across strings to strum or pinch a bridge.' : 'Camera ready! Map hands or start playing.');
+    setStatus(activeProfile ? 'Camera ready! Sweep across strings to strum or pinch a grip.' : 'Camera ready! Map hands or start playing.');
     requestRender();
   } catch (err) {
     stopCameraMode();
@@ -834,6 +1178,16 @@ async function startCameraMode() {
 }
 
 function stopCameraMode() {
+  workerWork?.close();
+  workerWork = null;
+  if (handWorker) {
+    handWorker.terminate();
+    handWorker = null;
+  }
+  frameObserver?.stop();
+  frameObserver = null;
+  cameraTuner?.stop();
+  cameraTuner = null;
   if (cameraStream) {
     for (const track of cameraStream.getTracks()) track.stop();
     cameraStream = null;
@@ -841,6 +1195,8 @@ function stopCameraMode() {
   videoEl.srcObject = null;
   videoEl.hidden = true;
   mode = 'touch';
+  trackingRoute = 'idle';
+  trackingDelegate = '';
   document.body.classList.remove('camera-active');
   lastHands = [];
   lastPluckTips = [];
@@ -862,6 +1218,7 @@ function stopCameraMode() {
   gestureStripEl.hidden = true;
   gestureToolbarEl.hidden = true;
   tabletToggleBtn.hidden = !(mobileEnv || params.get('tablet') === '1');
+  delayPickerEl.hidden = !(tabletMode || showDebug);
   setStatus('Touch mode ready — swipe strings, drag bridges, or add more!');
   requestRender();
 }
@@ -999,158 +1356,59 @@ function tick(nowMs) {
   const dt = Math.min(0.05, Math.max(0, (nowMs - lastFrameMs) / 1000));
   lastFrameMs = nowMs;
 
-  let dwellState = null;
   let stillAnimating = false;
 
   try {
-    if (mode === 'camera' && handLandmarker && videoEl.readyState >= 2 && !detectBusy) {
-      // Light floor prevents GPU queue saturation while catching fast webcam frames immediately.
-      const detectInterval = mobileEnv ? 22 : 12;
-      if (videoEl.currentTime !== lastVideoTime && nowMs - lastDetectAt >= detectInterval) {
-        lastVideoTime = videoEl.currentTime;
-        lastDetectAt = nowMs;
-        // MediaPipe requires strictly monotonically increasing integer timestamps.
-        const detectTs = Math.max(lastDetectTs + 1, Math.round(nowMs));
-        lastDetectTs = detectTs;
-
-        detectBusy = true;
-        let result = null;
-        try {
-          result = handLandmarker.detectForVideo(videoEl, detectTs);
-        } catch (err) {
-          console.warn('Hand tracking frame skipped:', err);
-        } finally {
-          detectBusy = false;
+    if (mode === 'camera' && videoEl.readyState >= 2 && !document.hidden) {
+      const obs = frameObserver?.take();
+      if (obs) {
+        if (lastCamFrameAt > 0) {
+          trackerStats.camFps += (1000 / Math.max(1, nowMs - lastCamFrameAt) - trackerStats.camFps) * 0.12;
         }
+        lastCamFrameAt = nowMs;
+        camClock.saw(obs.captureTime);
 
-        if (result) {
-          const frame = cameraFrame(result, videoEl.videoWidth || 640, videoEl.videoHeight || 480, detectTs);
-
-          if (calibrating) {
-            const cal = calibrator.update(frame);
-            updateCalibrationUi(cal);
-            if (cal.step === 'done' && cal.profile) applyProfile(cal.profile);
-          } else {
-            const tracked = airController.step(frame);
-            lastHands = tracked.hands;
-            lastPluckTips = tracked.pluckTips;
-            lastCursor = tracked.cursor;
-            dwellState = updateUiDwell(lastCursor, nowMs);
-            const aspect = renderer.width / Math.max(1, renderer.height);
-
-            const activeTipIds = new Set();
-            for (const tip of tracked.pluckTips) {
-              activeTipIds.add(tip.id);
-              const handColor = tip.handId === 'left' ? '#7ef7d4' : '#ffbd73';
-              renderer.addTrailPoint(tip.id, tip.x, tip.y, nowMs, handColor);
-
-              // Priority 1: Pinch & hold ANY individual string's left handle to slide & swap slots smoothly!
-              if (tip.pinching && tip.pinchPoint && tip.finger === 'index') {
-                if (stringDragState?.pointerId === tip.id) {
-                  const res = rack.dragStringToY(stringDragState.stringId, stringDragState.startStringY + (tip.pinchPoint.y - stringDragState.startY));
-                  if (res.swapped) {
-                    setStatus(`Swapped ${rack.getSelected().getPitch().label} into slot ${res.index + 1}`);
-                  }
-                  syncRailPositionsOnly();
-                  dwellState = { progress: 0, paused: false, overUi: true };
-                  continue;
-                }
-                if (!stringDragState && !boardDragState) {
-                  const leftHit = rack.findLeftHandleHit(tip.pinchPoint);
-                  if (leftHit) {
-                    rack.selectString(leftHit.id);
-                    stringDragState = {
-                      pointerId: tip.id,
-                      stringId: leftHit.id,
-                      startY: tip.pinchPoint.y,
-                      startStringY: leftHit.getGeometry().y,
-                      moved: true,
-                    };
-                    rack.dragStringToY(leftHit.id, leftHit.getGeometry().y);
-                    clearDwell();
-                    syncStringRailControls();
-                    setStatus(`Holding ${leftHit.getPitch().label} — slide up/down to swap!`);
-                    dwellState = { progress: 0, paused: false, overUi: true };
-                    continue;
-                  }
-                }
-              } else if (stringDragState?.pointerId === tip.id) {
-                const dropped = rack.strings.find((s) => s.id === stringDragState.stringId);
-                rack.releaseStringDrag(stringDragState.stringId);
-                stringDragState = null;
-                syncStringRailControls();
-                if (dropped) setStatus(`Placed ${dropped.getPitch().label} in slot ${rack.strings.indexOf(dropped) + 1}.`);
-              }
-
-              // Priority 2: Pinch the top-center handle pill to move the entire fretboard vertically
-              if (tip.pinching && tip.pinchPoint && !dwellState.overUi) {
-                if (boardDragState?.pointerId === tip.id) {
-                  rack.setVerticalOffset(boardDragState.startOffset + (tip.pinchPoint.y - boardDragState.startY));
-                  updateControlsUi();
-                  syncStringRailControls();
-                } else if (!boardDragState && tip.finger === 'index' && isOverMoveHandle(tip.pinchPoint, 18)) {
-                  boardDragState = { pointerId: tip.id, startY: tip.pinchPoint.y, startOffset: rack.verticalOffset };
-                  setStatus('Sliding frets vertically — release to lock.');
-                }
-              } else if (boardDragState?.pointerId === tip.id) {
-                boardDragState = null;
-                setStatus('Fret position locked.');
-              }
-
-              const owner = rack.findActiveDragOwner(tip.id);
-              if (tip.pinching && tip.pinchPoint && !dwellState.overUi && boardDragState?.pointerId !== tip.id) {
-                if (!owner) {
-                  const hit = rack.findBridgeHit(tip.pinchPoint, aspect);
-                  if (hit) {
-                    rack.selectString(hit.id);
-                    hit.startBridgeDrag(tip.id, tip.pinchPoint);
-                    updatePitchUi(hit);
-                  }
-                } else {
-                  owner.moveBridgeDrag(tip.id, tip.pinchPoint);
-                  updatePitchUi(owner);
-                }
-              } else if (owner) {
-                const snapped = owner.endBridgeDrag(tip.id, { snap: true });
-                updatePitchUi(owner);
-                if (snapped) setStatus(`Tuned String ${rack.strings.indexOf(owner) + 1} to ${snapped.label}`);
-              }
-
-              const lockedForTip = dwellState.overUi ||
-                Boolean(rack.findActiveDragOwner(tip.id)) ||
-                boardDragState?.pointerId === tip.id ||
-                stringDragState?.pointerId === tip.id;
-              const evs = rack.updatePointer(tip.id, { x: tip.x, y: tip.y }, nowMs, {
-                locked: lockedForTip,
-                handKey: tip.handId,
-              });
-              for (const ev of evs) showPluckFeedback(ev);
-            }
-
-            if (stringDragState && stringDragState.pointerId.startsWith('hand-') && !activeTipIds.has(stringDragState.pointerId)) {
-              rack.releaseStringDrag(stringDragState.stringId);
-              stringDragState = null;
-              syncStringRailControls();
-            }
-            if (boardDragState && boardDragState.pointerId.startsWith('hand-') && !activeTipIds.has(boardDragState.pointerId)) {
-              boardDragState = null;
-            }
-
-            for (const pid of activeTouchDragIds.keys()) activeTipIds.add(`ptr-${pid}`);
-            rack.prunePointers(activeTipIds, nowMs);
-            renderer.pruneTrails(activeTipIds, nowMs);
+        if (trackingRoute === 'copy' && handWorker && workerWork) {
+          void workerWork.capture(
+            () => createImageBitmap(videoEl),
+            (bitmap) => {
+              const t = Math.max(workerSentTs + 1, Math.round(obs.captureTime));
+              workerSentTs = t;
+              handWorker?.postMessage({ type: 'frame', bitmap, t }, [bitmap]);
+            },
+          );
+        } else if (trackingRoute === 'inline' && handLandmarker && !detectBusy && inlinePace.due(nowMs)) {
+          const detectTs = Math.max(lastDetectTs + 1, Math.round(obs.captureTime));
+          lastDetectTs = detectTs;
+          detectBusy = true;
+          const t0 = performance.now();
+          let result = null;
+          try {
+            result = handLandmarker.detectForVideo(videoEl, detectTs);
+          } catch (err) {
+            console.warn('Inline hand frame skipped:', err);
+          } finally {
+            inlinePace.finish(t0, performance.now() - t0);
+            detectBusy = false;
+          }
+          if (result) {
+            processTrackingResult(result, videoEl.videoWidth || 640, videoEl.videoHeight || 480, detectTs, performance.now() - t0);
           }
         }
-      } else if (lastCursor) {
-        dwellState = updateUiDwell(lastCursor, nowMs);
       }
+
+      if (workerWork) workerWork.poll();
+      if (lastCursor && !calibrating && !stringDragState) {
+        lastDwellState = updateUiDwell(lastCursor, nowMs);
+      }
+      updateDebugHud(nowMs);
     } else {
+      lastDwellState = null;
       const activeIds = new Set([...activeTouchDragIds.keys()].map((pid) => `ptr-${pid}`));
       renderer.pruneTrails(activeIds, nowMs);
     }
 
     stillAnimating = rack.stepAnimation(dt);
-    // Keep DOM grip pills gliding at 60fps with swapped/released strings (zero layout thrash!).
     syncRailPositionsOnly();
     renderer.render({
       rack,
@@ -1163,14 +1421,13 @@ function tick(nowMs) {
       draggingBoard: Boolean(boardDragState),
       draggingStringId: stringDragState?.stringId ?? null,
       cursor: lastCursor,
-      dwell: dwellState,
+      dwell: lastDwellState,
       nowMs,
     });
   } catch (err) {
     console.error('Frame error recovered:', err);
     setStatus(`Recovered from frame error: ${err?.message || err}`);
   } finally {
-    // Always reschedule while active so a single exception can never permanently freeze the UI.
     if (mode === 'camera' || stillAnimating || renderer.trails.size > 0) {
       rafId = requestAnimationFrame(tick);
     }

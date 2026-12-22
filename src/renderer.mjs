@@ -1,4 +1,5 @@
 import { buildFretMarkers } from './music.mjs';
+import { tabletCanvasDpr } from './tracking.mjs';
 
 const HAND_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -38,8 +39,7 @@ export class StringStageRenderer {
     const rect = this.canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width || window.innerWidth));
     const h = Math.max(1, Math.round(rect.height || window.innerHeight));
-    const maxDpr = this.isMobile ? 1.25 : 2;
-    const dpr = Math.min(maxDpr, window.devicePixelRatio || 1);
+    const dpr = tabletCanvasDpr(w, h, window.devicePixelRatio || 1, this.isMobile);
     this.width = w;
     this.height = h;
     this.dpr = dpr;
